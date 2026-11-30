@@ -94,6 +94,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nullime-replay"
+version = "0.1.0"
+dependencies = [
+ "nullime-engine",
+ "serde_json",
+]
+
+[[package]]
 name = "nullime-wasm"
 version = "0.1.0"
 dependencies = [
@@ -109,6 +117,9 @@ version = "0.1.0"
 dependencies = [
  "memmap2",
  "nullime-engine",
+ "nullime-replay",
+ "serde",
+ "serde_json",
  "windows",
  "windows-core",
 ]

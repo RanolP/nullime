@@ -4,11 +4,13 @@
 //! so state sits in RefCells. Each borrow is released before calling back into
 //! TSF, because a synchronous edit session re-enters this object.
 
+use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use windows::core::{implement, IUnknownImpl, Interface, Ref, BOOL, GUID};
 use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, IEnumTfDisplayAttributeInfo, ITfCategoryMgr, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
     ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfKeyEventSink,
@@ -23,6 +25,70 @@ use crate::composition;
 use crate::display_attribute::{self, GUID_ATTR_FOCUSED, GUID_ATTR_INPUT};
 use crate::keymap::map_key;
 use crate::log;
+use crate::trace;
+
+/// Compartment values a host app's IMM32 bridge (CUAS) reads: thread
+/// OPENCLOSE / INPUTMODE_CONVERSION, context KEYBOARD_DISABLED / EMPTYCONTEXT.
+fn compartments(tm: Option<&ITfThreadMgr>, ctx: Option<&ITfContext>) -> Value {
+    use windows::Win32::UI::TextServices::{
+        ITfCompartmentMgr, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+        GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+    };
+    fn read(mgr: Option<ITfCompartmentMgr>, g: &GUID) -> Value {
+        let Some(mgr) = mgr else { return Value::Null };
+        match unsafe { mgr.GetCompartment(g).and_then(|c| c.GetValue()) } {
+            Ok(v) => i32::try_from(&v).map(Value::from).unwrap_or(Value::Null),
+            Err(e) => json!({ "err": trace::hr(e.code()) }),
+        }
+    }
+    let thread = tm.and_then(|t| t.cast::<ITfCompartmentMgr>().ok());
+    let context = ctx.and_then(|c| c.cast::<ITfCompartmentMgr>().ok());
+    json!({
+        "open": read(thread.clone(), &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE),
+        "conversion": read(thread, &GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION),
+        "disabled": read(context.clone(), &GUID_COMPARTMENT_KEYBOARD_DISABLED),
+        "empty": read(context, &GUID_COMPARTMENT_EMPTYCONTEXT),
+    })
+}
+
+fn class_name(hwnd: windows::Win32::Foundation::HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// Window handle and class of the context's active view, plus the foreground
+/// window; the class name is how a host toolkit (Qt, SDL, ...) is recognised.
+fn window_info(ctx: Option<&ITfContext>) -> Value {
+    let view = ctx.and_then(|c| unsafe { c.GetActiveView() }.ok());
+    let wnd = view.and_then(|v| unsafe { v.GetWnd() }.ok());
+    let fg = unsafe { GetForegroundWindow() };
+    json!({
+        "view_hwnd": wnd.map(|h| format!("{:#x}", h.0 as usize)),
+        "view_class": wnd.map(class_name),
+        "foreground_hwnd": format!("{:#x}", fg.0 as usize),
+        "foreground_class": class_name(fg),
+    })
+}
+
+/// vk plus the WM_KEYDOWN lparam fields and live modifier state.
+fn key_info(wparam: WPARAM, lparam: LPARAM) -> Value {
+    let l = lparam.0 as u32;
+    let down = |vk: u16| unsafe { GetKeyState(vk as i32) } < 0;
+    json!({
+        "vk": format!("{:#x}", wparam.0),
+        "lparam": format!("{l:#010x}"),
+        "scan": (l >> 16) & 0xff,
+        "repeat": l & 0xffff,
+        "extended": l & (1 << 24) != 0,
+        "prev_down": l & (1 << 30) != 0,
+        "released": l & (1 << 31) != 0,
+        "shift": down(VK_SHIFT.0),
+        "ctrl": down(VK_CONTROL.0),
+        "alt": down(VK_MENU.0),
+        "caps": unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0,
+    })
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct Atoms {
@@ -50,12 +116,14 @@ pub struct TextService {
     /// Mirrors `Response.preedit.is_some()` of the last engine reply, so
     /// OnTestKeyDown can predict the engine without mutating it.
     composing: Cell<bool>,
+    /// engine_new already written to the trace file.
+    announced: Cell<bool>,
 }
 
 impl TextService {
     pub fn new() -> TextService {
         crate::server::lock();
-        TextService { engine: RefCell::new(crate::dictionary::engine()), session: RefCell::default(), composing: Cell::new(false) }
+        TextService { engine: RefCell::new(crate::dictionary::engine()), session: RefCell::default(), composing: Cell::new(false), announced: Cell::new(false) }
     }
 
     pub fn atoms(&self) -> Atoms {
@@ -73,8 +141,9 @@ impl TextService {
     }
 
     pub fn show_candidates(&self, segment: &Segment, anchor: RECT) {
-        if let Some(w) = &self.session.borrow().candidates {
-            w.show(segment, anchor);
+        match &self.session.borrow().candidates {
+            Some(w) => w.show(segment, anchor),
+            None => trace::emit("candidates_show", || json!({ "skipped": "no candidate window" })),
         }
     }
 
@@ -84,11 +153,37 @@ impl TextService {
         }
     }
 
-    /// Whether the engine will want this key. Space/Enter/Other while composing
-    /// say yes so OnKeyDown gets to commit first; OnKeyDown then reports the
-    /// engine's real `handled`, which hands those keys on to the app (D5).
-    fn wants(&self, ev: &KeyEvent) -> bool {
-        self.composing.get() || (matches!(ev.key, Key::Char(_)) && !ev.modifier)
+    /// Id of this service's engine in trace events (engine_* events carry it).
+    fn engine_id(&self) -> usize {
+        &self.engine as *const _ as usize
+    }
+
+    fn engine_key(&self, ev: KeyEvent) -> Response {
+        trace::engine_key(self.engine_id(), &mut self.engine.borrow_mut(), ev)
+    }
+
+    fn engine_reset(&self, why: &str) -> Response {
+        trace::engine_reset(self.engine_id(), &mut self.engine.borrow_mut(), why)
+    }
+
+    /// Whether the engine will want this key, and the branch that decided it.
+    /// Space/Enter/Other while composing say yes so OnKeyDown gets to commit
+    /// first; OnKeyDown then reports the engine's real `handled`, which hands
+    /// those keys on to the app (D5).
+    fn decide(&self, ev: Option<&KeyEvent>) -> (bool, &'static str) {
+        let Some(ev) = ev else { return (false, "bare_modifier_or_unmapped") };
+        if self.composing.get() {
+            (true, "composing")
+        } else if !matches!(ev.key, Key::Char(_)) {
+            (false, "idle_non_char")
+        } else if ev.modifier {
+            (false, "idle_char_with_modifier")
+        } else if !matches!(ev.key, Key::Char(c) if c.is_ascii_alphabetic()) {
+            // Digits and symbols with nothing buffered go straight to the app.
+            (false, "idle_non_letter_char")
+        } else {
+            (true, "idle_plain_char")
+        }
     }
 }
 
@@ -116,7 +211,7 @@ impl TextService_Impl {
         if !self.composing.get() {
             return;
         }
-        let response = self.engine.borrow_mut().reset();
+        let response = self.engine_reset("flush");
         let context = self.session.borrow().composition_context.clone();
         match context {
             Some(context) => self.apply(&context, response, false),
@@ -184,100 +279,195 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
     }
 
     fn Deactivate(&self) -> windows::core::Result<()> {
+        log("Deactivate");
+        trace::emit("deactivate", || json!({ "composing": self.composing.get() }));
         self.deactivate();
         Ok(())
     }
 }
 
 impl ITfTextInputProcessorEx_Impl for TextService_Impl {
-    fn ActivateEx(&self, thread_mgr: Ref<ITfThreadMgr>, client_id: u32, _flags: u32) -> windows::core::Result<()> {
+    fn ActivateEx(&self, thread_mgr: Ref<ITfThreadMgr>, client_id: u32, flags: u32) -> windows::core::Result<()> {
+        trace::refresh();
+        log(&format!("ActivateEx flags={flags:#x}"));
         let thread_mgr = thread_mgr.ok()?;
+        trace::emit("activate_ex", || {
+            json!({ "flags": format!("{flags:#x}"), "client_id": client_id, "compartments": compartments(Some(thread_mgr), None) })
+        });
+        if trace::enabled() && !self.announced.replace(true) {
+            trace::engine_new(self.engine_id(), crate::dictionary::describe());
+        }
         let result = self.activate(thread_mgr, client_id);
         if let Err(e) = &result {
             log(&format!("Activate failed: {e}"));
             self.deactivate();
         }
+        trace::emit("activate_result", || match &result {
+            Ok(()) => json!({ "hr": "S_OK" }),
+            Err(e) => json!({ "hr": trace::hr(e.code()), "msg": e.message(), "stack": trace::stack() }),
+        });
         result
     }
 }
 
+impl TextService_Impl {
+    fn key_event(&self, kind: &str, context: &Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM, ev: Option<&KeyEvent>, (eat, why): (bool, &str)) {
+        trace::emit(kind, || {
+            let tm = self.session.borrow().thread_mgr.clone();
+            json!({
+                "key": key_info(wparam, lparam),
+                "mapped": ev,
+                "eat": eat,
+                "why": why,
+                "composing": self.composing.get(),
+                "has_context": context.is_some(),
+                "compartments": compartments(tm.as_ref(), context.as_ref()),
+            })
+        });
+    }
+
+    /// Key-up and preserved-key handlers: never eaten, only recorded.
+    fn passive(&self, kind: &str, context: &Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<BOOL> {
+        self.key_event(kind, context, wparam, lparam, None, (false, "not_handled_by_design"));
+        Ok(false.into())
+    }
+}
+
 impl ITfKeyEventSink_Impl for TextService_Impl {
-    fn OnSetFocus(&self, _foreground: BOOL) -> windows::core::Result<()> {
+    fn OnSetFocus(&self, foreground: BOOL) -> windows::core::Result<()> {
+        trace::emit("key_sink_set_focus", || json!({ "foreground": foreground.as_bool() }));
         Ok(())
     }
 
-    fn OnTestKeyDown(&self, _context: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> windows::core::Result<BOOL> {
-        Ok(current_key(wparam).is_some_and(|ev| self.wants(&ev)).into())
+    fn OnTestKeyDown(&self, context: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<BOOL> {
+        let ev = current_key(wparam);
+        let (eat, why) = self.decide(ev.as_ref());
+        self.key_event("test_key_down", &context, wparam, lparam, ev.as_ref(), (eat, why));
+        Ok(eat.into())
     }
 
-    fn OnTestKeyUp(&self, _context: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> windows::core::Result<BOOL> {
-        Ok(false.into())
+    fn OnTestKeyUp(&self, context: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<BOOL> {
+        self.passive("test_key_up", &context, wparam, lparam)
     }
 
-    fn OnKeyDown(&self, context: Ref<ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> windows::core::Result<BOOL> {
-        let Some(ev) = current_key(wparam).filter(|ev| self.wants(ev)) else {
+    fn OnKeyDown(&self, context: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<BOOL> {
+        let ev = current_key(wparam);
+        let (eat, why) = self.decide(ev.as_ref());
+        self.key_event("key_down", &context, wparam, lparam, ev.as_ref(), (eat, why));
+        let Some(ev) = ev.filter(|_| eat) else {
             return Ok(false.into());
         };
         let Some(context) = context.as_ref() else {
+            trace::emit("key_down_result", || json!({ "handled": false, "why": "no_context" }));
             return Ok(false.into());
         };
-        let response = self.engine.borrow_mut().key(ev);
+        trace::emit("window", || window_info(Some(context)));
+        let was_composing = self.composing.get();
+        // Ctrl+Space etc. commit and reach the app as a shortcut (spec: 조합키).
+        let is_space = ev.key == Key::Space && !ev.modifier;
+        let mut response = self.engine_key(ev);
+        // Space commits (D5, handled=false) and would reach the app as a
+        // separate key that some editors drop; insert it with the commit.
+        let space_folded = is_space && was_composing && !response.commit.is_empty();
+        if space_folded {
+            response.commit.push(' ');
+            response.handled = true;
+        }
         let handled = response.handled;
+        // No vk here: OutputDebugString runs with tracing off, and vk is the typed letter.
+        log(&format!("KeyDown handled={handled} commit_len={} preedit={}", response.commit.chars().count(), response.preedit.is_some()));
         // Synchronous so a commit lands in the document before TSF hands an
         // un-eaten Space/Enter on to the app.
         self.apply(context, response, true);
+        trace::emit("key_down_result", || json!({ "handled": handled, "space_folded": space_folded }));
         Ok(handled.into())
     }
 
-    fn OnKeyUp(&self, _context: Ref<ITfContext>, _wparam: WPARAM, _lparam: LPARAM) -> windows::core::Result<BOOL> {
-        Ok(false.into())
+    fn OnKeyUp(&self, context: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<BOOL> {
+        self.passive("key_up", &context, wparam, lparam)
     }
 
-    fn OnPreservedKey(&self, _context: Ref<ITfContext>, _guid: *const GUID) -> windows::core::Result<BOOL> {
+    fn OnPreservedKey(&self, context: Ref<ITfContext>, guid: *const GUID) -> windows::core::Result<BOOL> {
+        trace::emit("preserved_key", || json!({ "guid": unsafe { guid.as_ref() }.map(|g| format!("{g:?}")), "has_context": context.is_some() }));
         Ok(false.into())
     }
 }
 
 impl ITfThreadMgrEventSink_Impl for TextService_Impl {
-    fn OnInitDocumentMgr(&self, _: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+    fn OnInitDocumentMgr(&self, doc: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+        trace::emit("doc_init", || json!({ "doc": doc.is_some() }));
         Ok(())
     }
 
-    fn OnUninitDocumentMgr(&self, _: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+    fn OnUninitDocumentMgr(&self, doc: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+        trace::emit("doc_uninit", || json!({ "doc": doc.is_some() }));
         Ok(())
     }
 
-    fn OnSetFocus(&self, _focus: Ref<ITfDocumentMgr>, _previous: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+    fn OnSetFocus(&self, focus: Ref<ITfDocumentMgr>, previous: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+        trace::emit("thread_focus", || {
+            let top = focus.as_ref().and_then(|d| unsafe { d.GetTop() }.ok());
+            let tm = self.session.borrow().thread_mgr.clone();
+            json!({
+                "focus": focus.is_some(),
+                "previous": previous.is_some(),
+                "top_context": top.is_some(),
+                "window": window_info(top.as_ref()),
+                "compartments": compartments(tm.as_ref(), top.as_ref()),
+                "composing": self.composing.get(),
+            })
+        });
         self.flush();
         // The engine's context came from the previous document's commits.
-        self.engine.borrow_mut().set_context("");
+        trace::engine_set_context(self.engine_id(), &mut self.engine.borrow_mut(), "");
         Ok(())
     }
 
-    fn OnPushContext(&self, _: Ref<ITfContext>) -> windows::core::Result<()> {
+    fn OnPushContext(&self, context: Ref<ITfContext>) -> windows::core::Result<()> {
+        trace::emit("context_push", || json!({ "context": context.is_some() }));
         Ok(())
     }
 
-    fn OnPopContext(&self, _: Ref<ITfContext>) -> windows::core::Result<()> {
+    fn OnPopContext(&self, context: Ref<ITfContext>) -> windows::core::Result<()> {
+        trace::emit("context_pop", || json!({ "context": context.is_some() }));
         Ok(())
     }
 }
 
 impl ITfCompositionSink_Impl for TextService_Impl {
     /// The app ended our composition (click elsewhere, its own commit). The
-    /// preedit text already equals what the engine would commit, so it stays in
-    /// the document; only our state and the underline go.
+    /// preedit may show raw keys (caret inside a segment), so the engine's
+    /// commit is written over it before our state and the underline go.
     fn OnCompositionTerminated(&self, ec: u32, composition: Ref<ITfComposition>) -> windows::core::Result<()> {
-        let _ = self.engine.borrow_mut().reset();
+        // The stack names the caller that ended the composition. Module names
+        // only here (no text), so it also reaches OutputDebugString with tracing off.
+        log(&format!("OnCompositionTerminated (app ended our composition) ec={ec:#x} stack: {}", trace::stack_modules()));
+        trace::emit("composition_terminated", || {
+            let tm = self.session.borrow().thread_mgr.clone();
+            let context = self.session.borrow().composition_context.clone();
+            json!({
+                "ec": ec,
+                "composition": composition.is_some(),
+                "composing": self.composing.get(),
+                "has_context": context.is_some(),
+                "stack": trace::stack(),
+                "window": window_info(context.as_ref()),
+                "compartments": compartments(tm.as_ref(), context.as_ref()),
+            })
+        });
+        let commit = self.engine_reset("terminated").commit;
         self.composing.set(false);
         let context = self.session.borrow().composition_context.clone();
         self.set_composition(None, None);
         self.hide_candidates();
         if let (Some(composition), Some(context)) = (composition.as_ref(), context) {
             let cleared = unsafe {
-                composition
-                    .GetRange()
-                    .and_then(|range| context.GetProperty(&GUID_PROP_ATTRIBUTE).and_then(|p| p.Clear(ec, &range)))
+                composition.GetRange().and_then(|range| {
+                    if !commit.is_empty() {
+                        range.SetText(ec, 0, &commit.encode_utf16().collect::<Vec<_>>())?;
+                    }
+                    context.GetProperty(&GUID_PROP_ATTRIBUTE).and_then(|p| p.Clear(ec, &range))
+                })
             };
             if let Err(e) = cleared {
                 log(&format!("OnCompositionTerminated: clearing attribute: {e}"));

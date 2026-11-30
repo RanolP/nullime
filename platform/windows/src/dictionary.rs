@@ -41,6 +41,14 @@ pub fn engine() -> Engine {
     }
 }
 
+/// What the engine was built from, recorded in the trace so replay loads the same dictionary.
+pub fn describe() -> serde_json::Value {
+    match (ASSET.get(), path()) {
+        (Some(Some(asset)), Some(path)) => serde_json::json!({ "path": path.display().to_string(), "entries": asset.entry_count() }),
+        _ => serde_json::json!({ "sample": true }),
+    }
+}
+
 fn path() -> Option<PathBuf> {
     let dll = PathBuf::from(OsString::from_wide(&dll_path().ok()?));
     Some(dll.parent()?.join(FILE_NAME))

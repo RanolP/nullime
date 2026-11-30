@@ -205,12 +205,12 @@ impl Engine {
 
 ## Windows
 
-`platform/windows`(패키지 `nullime-windows`)는 TSF 텍스트 입력 처리기(TIP) DLL이다. 엔진 크레이트를 직접 쓰고, ko-KR(LANGID 0x0412) 입력 프로필 하나로 등록된다.
+`platform/windows`(패키지 `nullime-windows`)는 TSF 텍스트 입력 처리기(TIP) DLL이다. 엔진 크레이트를 직접 쓰고, ja-JP(LANGID 0x0411) 입력 프로필 하나로 등록된다(아래 "프로필 언어").
 
-- 모듈은 도메인별로 나눈다: `dictionary`(DLL 옆 `nullime-ja.dict` 메모리 맵, 위 "일본어 사전 애셋"), `server`(클래스 팩토리, `DllGetClassObject`/`DllCanUnloadNow`), `registration`(`DllRegisterServer`/`DllUnregisterServer`, CLSID·프로필 GUID), `keymap`(가상 키 → 엔진 키, 순수 함수), `service`(TSF 연결: 활성화, 키 이벤트, 포커스 변경), `composition`(편집 세션에서 `Response`를 문서에 반영), `display_attribute`(입력 밑줄, 포커스된 칸 굵은 밑줄), `candidate_window`(후보 창).
-- `OnTestKeyDown`은 엔진을 건드리지 않고 먹을지 예측한다. 조합 중이면 모든 키, 아니면 수식키 없는 `Char`만 먹겠다고 답한다. `OnKeyDown`이 엔진을 부르고, 동기 편집 세션(`TF_ES_SYNC`)으로 확정·조합을 반영한 뒤 `Response.handled`를 그대로 돌려준다. 그래서 확정 뒤의 스페이스·엔터는 앱이 받는다 (D5). 동기 세션이 거절되면 비동기로 넘긴다.
+- 모듈은 도메인별로 나눈다: `dictionary`(DLL 옆 `nullime-ja.dict` 메모리 맵, 위 "일본어 사전 애셋"), `server`(클래스 팩토리, `DllGetClassObject`/`DllCanUnloadNow`), `registration`(`DllRegisterServer`/`DllUnregisterServer`, CLSID·프로필 GUID), `keymap`(가상 키 → 엔진 키, 순수 함수), `service`(TSF 연결: 활성화, 키 이벤트, 포커스 변경), `composition`(편집 세션에서 `Response`를 문서에 반영), `display_attribute`(입력 밑줄, 포커스된 칸 굵은 밑줄), `candidate_window`(후보 창), `config`(`%APPDATA%\nullime\config.json`), `trace`(진단 로그, 아래 "진단 로그").
+- `OnTestKeyDown`은 엔진을 건드리지 않고 먹을지 예측한다. 조합 중이면 모든 키, 아니면 수식키 없는 영문자 `Char`만 먹겠다고 답한다. 조합 중이 아닐 때 친 숫자·문장부호는 앱이 바로 받는다. `OnKeyDown`이 엔진을 부르고, 동기 편집 세션(`TF_ES_SYNC`)으로 확정·조합을 반영한 뒤 `Response.handled`를 그대로 돌려준다. 그래서 확정 뒤의 엔터는 앱이 받는다 (D5). 스페이스는 예외로 확정 텍스트 뒤에 공백을 붙여 한 번에 넣고 키는 먹는다. 확정과 키를 따로 보내면 Firefox의 Twitter 편집기에서 공백이 빠졌다. 동기 세션이 거절되면 비동기로 넘긴다.
 - Shift, Ctrl, Alt, Win, Caps Lock 키 자체를 누른 것은 엔진에 넘기지 않는다. 넘기면 `Other`가 되어 Shift+Q를 치기 전에 조합이 확정된다.
-- 문서 포커스가 바뀌면 `engine.reset()`의 확정 텍스트로 조합을 끝낸다. 앱이 조합을 먼저 끝내면(`OnCompositionTerminated`) 조합 창 텍스트가 곧 확정 텍스트이므로 그대로 두고 엔진만 비운다.
+- 문서 포커스가 바뀌면 `engine.reset()`의 확정 텍스트로 조합을 끝낸다. 앱이 조합을 먼저 끝내면(`OnCompositionTerminated`) 조합 창에 친 알파벳이 펼쳐져 있을 수 있으므로 엔진의 확정 텍스트로 덮어쓰고 엔진을 비운다.
 - 후보 창은 포커스를 가져가지 않는 자체 Win32 팝업(`WS_POPUP`, `WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE`)이다. `ITfContextView::GetTextExt`로 얻은 포커스된 칸 아래에 뜨고, 그 칸의 후보와 언어 태그를 보여주며 선택 후보를 강조한다.
 
 ### 설치
@@ -227,7 +227,39 @@ regsvr32 "%CD%\target\release\nullime_windows.dll"
 regsvr32 /u "%CD%\target\release\nullime_windows.dll"
 ```
 
-등록 뒤 설정 > 시간 및 언어 > 언어 및 지역에서 한국어의 언어 옵션을 열고 키보드 추가에서 NullIME을 고른다. 한국어가 목록에 없으면 먼저 언어 추가로 한국어를 넣는다. 입력할 때는 Win+Space로 NullIME을 고른다.
+등록 뒤 설정 > 시간 및 언어 > 언어 및 지역에서 일본어의 언어 옵션을 열고 키보드 추가에서 NullIME을 고른다. 일본어가 목록에 없으면 먼저 언어 추가로 일본어를 넣는다. 입력할 때는 Win+Space로 NullIME을 고른다.
+
+### 프로필 언어
+
+NullIME은 한국어를 주로 치지만 일본어(ja-JP) 프로필로 등록한다. IMM32 앱(Telegram의 Qt, Minecraft의 SDL)은 TSF를 직접 쓰지 않는다. 이런 앱에서는 Windows의 번역 계층(CUAS)이 TSF 조합을 IMM32 조합 문자열로 옮긴다. CUAS는 키를 처리할 때마다 입력기 프로필의 언어를 보고 조합을 유지할지 정한다(MSCTF `CTextEventSinkCallBack::TextEventSinkCallback`). 한국어 프로필이면 선택 영역이 임시 글자(`fInterimChar`) 한 글자가 아닌 조합을 바로 확정하고 끝낸다. 이것이 MS 한국어 입력기의 한 글자 조합 모델이다. NullIME은 문장 단위로 조합하므로 한국어 프로필에서는 키마다 조합이 끊겨 `안녕하세요`가 `ㅇkssudgktpddy`처럼 들어갔다. 일본어 프로필이면 조합 중이라는 사실만으로 조합을 유지한다. 이 판단은 Microsoft 공개 심볼로 MSCTF.dll을 디스어셈블해 읽은 것이고, 일본어로 다시 등록한 뒤 Telegram과 Minecraft에서 증상이 사라진 것으로 확인했다.
+
+### 진단 로그
+
+앱 호환 문제를 로그 한 파일로 진단하려고 TIP이 입력 과정을 JSON Lines로 남긴다. 기본은 꺼져 있다. 파일에 사용자가 친 글자가 그대로 들어가기 때문이다.
+
+켜려면 `%APPDATA%\nullime\config.json`에 다음을 쓴다. DLL은 이 파일을 읽기만 하고 쓰지 않는다. 없는 키는 기본값이고 모르는 키는 무시한다. 파일이 깨져 있으면 기본값(꺼짐)으로 돌아가고 OutputDebugString에 경로와 줄·열이 남는다.
+
+```json
+{"trace": {"enabled": true}}
+```
+
+설정은 프로세스마다 첫 `ActivateEx`에서 한 번 읽는다. 바꾸면 앱을 다시 시작한다. 끄려면 `enabled`를 `false`로 하거나 파일을 지우고 앱을 다시 시작한다.
+
+로그는 `%LOCALAPPDATA%\nullime\trace\<exe>-<pid>-<unix_ms>.jsonl`에 프로세스마다 하나씩 생긴다. 디렉터리는 켜져 있을 때 DLL이 만든다. 줄마다 `seq`, `t`(unix ms), `us`(파일을 연 뒤 마이크로초), `tid`, `ev`(종류)가 있고 줄마다 바로 flush한다. 첫 줄 `header`에 exe, pid, DLL 경로·버전, OS 빌드, 키보드 레이아웃, DPI가 있다.
+
+기록하는 것은 활성화·비활성화, 포커스 변경(창 클래스 이름 포함), 키 이벤트 전부(vk, lparam, 수식키, 먹을지 여부와 그 이유), 컴파트먼트 값, 엔진 입력과 `Response` 전체, 편집 세션 요청과 TSF 호출마다의 HRESULT, 후보 창 표시·숨김, `OnCompositionTerminated`다. 실패한 TSF 호출과 `OnCompositionTerminated`에는 호출 스택(`모듈.dll+0x오프셋`)이 붙는다. 로그를 꺼도 `OnCompositionTerminated`의 모듈 이름 스택은 OutputDebugString에 나온다.
+
+`tools/nullime-replay`는 엔진 입력(`engine_new`, `engine_key`, `engine_reset`, `engine_set_context`)을 새 엔진에 순서대로 넣고 기록된 `Response`와 비교한다. 처음 어긋난 곳의 seq, 입력, 기대값, 실제값을 출력하고 종료 코드 1로 끝난다. 사전은 로그에 기록된 경로를 쓰고, `--dict <path>`로 바꾼다.
+
+```
+cargo run -p nullime-replay -- <trace.jsonl> [--dict <path>]
+```
+
+`--timeline`은 모든 이벤트를 한 줄씩(이전 이벤트와의 간격 ms 포함) 보여준다. `OnCompositionTerminated`는 `!!`, 실패한 HRESULT는 `!`로 표시한다.
+
+```
+cargo run -p nullime-replay -- <trace.jsonl> --timeline
+```
 
 ## 웹 데모
 

@@ -66,6 +66,9 @@ const RANDOM_KEY: f32 = 3.2580965;
 const KO_RARE_SYLLABLE: f32 = -15.0;
 /// ln P of a lone jamo, a key that joined no syllable.
 const KO_LONE_JAMO: f32 = -12.0;
+/// ln P of a whole candidate of 2+ identical lone jamo (ㅋㅋㅋ, ㅠㅠ): typed on
+/// purpose, so one token, not one lone jamo per key.
+const KO_JAMO_RUN: f32 = -6.0;
 const EN_WORD_BONUS: f32 = 3.0;
 const PER_LETTER: f32 = 0.3;
 const JA_RANK_STEP: f32 = 0.05;
@@ -135,8 +138,11 @@ impl BaselineScorer {
         [("lm", logp), ("random_keys", keys), ("word_list", bonus), ("", 0.0)]
     }
 
-    fn korean(&self, text: &str, letters: f32) -> Terms {
-        [("lm", korean_logp(text)), ("random_keys", RANDOM_KEY * letters), ("", 0.0), ("", 0.0)]
+    fn korean(&self, strokes: &[Stroke], text: &str, letters: f32) -> Terms {
+        // A listed English word or unit (mm after 0.1) outranks a jamo run.
+        let keys: String = strokes.iter().map(|s| s.ch as char).collect();
+        let lm = if is_jamo_run(text) && !self.en_words.contains(keys.as_str()) { KO_JAMO_RUN } else { korean_logp(text) };
+        [("lm", lm), ("random_keys", RANDOM_KEY * letters), ("", 0.0), ("", 0.0)]
     }
 
     /// How much less likely `text` is right after English letters than
@@ -165,7 +171,7 @@ impl BaselineScorer {
         let letters = letters(strokes);
         match candidate.lang {
             Lang::En => self.english(&candidate.text),
-            Lang::Ko => self.korean(&candidate.text, letters),
+            Lang::Ko => self.korean(strokes, &candidate.text, letters),
             Lang::Ja => match candidate.cost {
                 Some(cost) => self.japanese(strokes, cost, letters),
                 None => [("per_letter", PER_LETTER * letters), ("rank", -JA_RANK_STEP * rank as f32), ("", 0.0), ("", 0.0)],
@@ -189,6 +195,12 @@ impl BaselineScorer {
 
 fn letters(strokes: &[Stroke]) -> f32 {
     strokes.iter().filter(|s| s.ch.is_ascii_lowercase()).count() as f32
+}
+
+/// Wholly 2+ identical lone jamo.
+fn is_jamo_run(text: &str) -> bool {
+    let first = text.chars().next();
+    text.chars().count() > 1 && first.is_some_and(|f| hangul::is_lone_jamo(f) && text.chars().all(|c| c == f))
 }
 
 fn korean_logp(text: &str) -> f32 {
@@ -244,6 +256,9 @@ impl Scorer for BaselineScorer {
         match (prev, next.lang) {
             (Lang::En, Lang::Ko) => self.korean_after_word(&next.text),
             (Lang::En, Lang::Ja) => self.japanese_after_word(strokes, next),
+            // A jamo run is one token only as a word of its own; glued to a
+            // syllable (아|ㄴㄴ for 안ㄴ) it costs what scattered jamo do.
+            (Lang::Ko, Lang::Ko) if is_jamo_run(&next.text) => KO_JAMO_RUN - KO_LONE_JAMO * next.text.chars().count() as f32,
             (Lang::Ko, Lang::Ko) | (Lang::Ja, Lang::Ja) => 0.0,
             _ => MID_WORD_SWITCH,
         }

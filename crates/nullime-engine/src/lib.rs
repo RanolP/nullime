@@ -16,9 +16,10 @@ pub mod scorer;
 pub use engine::{CandidateExplanation, Engine, Explanation, SegmentExplanation};
 
 #[cfg(feature = "serde")]
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum Key {
     /// Printable US-QWERTY ASCII `0x21..=0x7E`. Letters arrive lowercase with
     /// Shift in `KeyEvent::shift`; digits and punctuation arrive already
@@ -35,6 +36,7 @@ pub enum Key {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct KeyEvent {
     pub key: Key,
     pub shift: bool,
@@ -89,7 +91,14 @@ pub struct Segment {
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct Preedit {
     pub segments: Vec<Segment>,
+    /// The segment Up/Down act on: the one holding the caret, the last one
+    /// while the caret is at the end.
     pub focused: usize,
+    /// Caret position as a char offset into the concatenated segment texts.
+    pub cursor: usize,
+    /// The segment shown as its raw keystrokes because the caret is inside it
+    /// (D8); its `candidates` stay the converted readings.
+    pub expanded: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

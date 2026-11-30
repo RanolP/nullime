@@ -18,7 +18,13 @@ use crate::log;
 pub const CLSID_NULLIME: GUID = GUID::from_u128(0x5c9c59b0_6317_41ff_97f6_e0fe90a0c469);
 pub const PROFILE_NULLIME: GUID = GUID::from_u128(0x1df3c044_b2f2_4932_9a6e_64f905123554);
 
-/// ko-KR: the single profile per spec default ("한국어(ko-KR) 입력 프로필 하나").
+/// Registered as ja-JP, not ko-KR: in IMM32 apps CUAS (MSCTF
+/// CTextEventSinkCallBack::TextEventSinkCallback) completes every composition
+/// of a Korean-profile TIP that is not a one-character interim, on every key,
+/// so multi-syllable preedits broke in Telegram (Qt) and Minecraft (SDL). See
+/// docs/architecture.md "프로필 언어".
+const LANGID_PROFILE: u16 = 0x0411;
+/// Builds before the switch registered ko-KR; unregister still removes it.
 const LANGID_KO_KR: u16 = 0x0412;
 const DESCRIPTION: &str = "NullIME";
 
@@ -60,7 +66,11 @@ fn unregister() -> windows::core::Result<()> {
     // Best effort for every part so a partial install can still be removed.
     let profile = unsafe {
         CoCreateInstance::<_, ITfInputProcessorProfileMgr>(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
-            .and_then(|mgr| mgr.UnregisterProfile(&CLSID_NULLIME, LANGID_KO_KR, &PROFILE_NULLIME, 0))
+            .and_then(|mgr| {
+                let ko = mgr.UnregisterProfile(&CLSID_NULLIME, LANGID_KO_KR, &PROFILE_NULLIME, 0);
+                let ja = mgr.UnregisterProfile(&CLSID_NULLIME, LANGID_PROFILE, &PROFILE_NULLIME, 0);
+                ko.or(ja)
+            })
     };
     if let Err(e) = &profile {
         log(&format!("UnregisterProfile: {e}"));
@@ -117,8 +127,10 @@ fn register_profile() -> windows::core::Result<()> {
     let path = dll_path()?;
     unsafe {
         let mgr: ITfInputProcessorProfileMgr = CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
+        // Registering over an older build must not leave it listed under Korean.
+        let _ = mgr.UnregisterProfile(&CLSID_NULLIME, LANGID_KO_KR, &PROFILE_NULLIME, 0);
         // No icon resource yet: TSF shows the language's default indicator.
-        mgr.RegisterProfile(&CLSID_NULLIME, LANGID_KO_KR, &PROFILE_NULLIME, &wide(DESCRIPTION), &path, 0, HKL::default(), 0, true, 0)
+        mgr.RegisterProfile(&CLSID_NULLIME, LANGID_PROFILE, &PROFILE_NULLIME, &wide(DESCRIPTION), &path, 0, HKL::default(), 0, true, 0)
     }
 }
 

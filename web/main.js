@@ -162,11 +162,25 @@ function render() {
   }
   editor.append(document.createTextNode(chars.slice(0, caret).join('')));
   let focusedEl = null;
+  // D8: while the composition caret is inside a segment, that segment shows the
+  // keys as typed and the caret is drawn at preedit.cursor.
+  let cursorHere = null;
   if (preedit) {
+    let offset = 0;
     preedit.segments.forEach((seg, i) => {
       const el = document.createElement('span');
       el.className = `seg ${seg.lang}` + (i === preedit.focused ? ' focused' : '');
-      el.textContent = seg.text;
+      if (i === preedit.expanded) {
+        const text = Array.from(seg.text);
+        const at = preedit.cursor - offset;
+        cursorHere = document.createElement('span');
+        cursorHere.className = 'caret';
+        cursorHere.setAttribute('aria-hidden', 'true');
+        el.append(text.slice(0, at).join(''), cursorHere, text.slice(at).join(''));
+      } else {
+        el.textContent = seg.text;
+      }
+      offset += Array.from(seg.text).length;
       editor.append(el);
       if (i === preedit.focused) focusedEl = el;
     });
@@ -174,7 +188,7 @@ function render() {
   const c = document.createElement('span');
   c.className = 'caret';
   c.setAttribute('aria-hidden', 'true');
-  editor.append(c, document.createTextNode(chars.slice(caret).join('')));
+  editor.append(cursorHere ? document.createTextNode('') : c, document.createTextNode(chars.slice(caret).join('')));
   if (preedit && focusedEl) showCandidates(preedit.segments[preedit.focused], focusedEl);
 }
 

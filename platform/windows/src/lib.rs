@@ -2,12 +2,14 @@
 
 mod candidate_window;
 mod composition;
+mod config;
 mod dictionary;
 mod display_attribute;
 mod keymap;
 mod registration;
 mod server;
 mod service;
+mod trace;
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::core::{BOOL, HSTRING};
@@ -24,6 +26,7 @@ fn module() -> HMODULE {
 /// Visible in DebugView / a debugger; the TIP runs inside other apps.
 fn log(msg: &str) {
     unsafe { OutputDebugStringW(&HSTRING::from(format!("[nullime] {msg}\n"))) };
+    trace::emit("log", || serde_json::json!({ "msg": msg }));
 }
 
 #[unsafe(no_mangle)]

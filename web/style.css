@@ -31,6 +31,7 @@ label { display: block; font-weight: 600; margin: 1rem 0 .3rem; }
 .seg.En { background: var(--en); }
 .seg.Ko { background: var(--ko); }
 .seg.Ja { background: var(--ja); }
+.seg .caret { margin: 0 -1px; }
 .seg.focused { background: var(--focus); color: var(--focus-fg); text-decoration-thickness: 3px; }
 #cands {
   position: absolute; z-index: 5; margin: 0; padding: .25rem; list-style: none; min-width: 8rem;

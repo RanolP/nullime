@@ -67,7 +67,9 @@ pub struct Engine {
     /// Every composing keystroke so far; Backspace pops one (D9).
     strokes: Vec<Stroke>,
     segs: Vec<Seg>,
-    focused: usize,
+    /// Insertion point among `strokes`, 0..=strokes.len(). Left/Right move it
+    /// and typing inserts there (D8); it follows appends while at the end.
+    caret: usize,
     /// DP over `strokes[lattice_from..]`, the part after the last pinned
     /// segment; kept across keys so a keystroke only decodes the spans that
     /// end at it.
@@ -115,7 +117,7 @@ impl Engine {
         Engine {
             strokes: Vec::new(),
             segs: Vec::new(),
-            focused: 0,
+            caret: 0,
             lattice: Lattice::default(),
             lattice_from: 0,
             interpreters,
@@ -141,8 +143,13 @@ impl Engine {
         let composing = !self.strokes.is_empty();
         match ev.key {
             Key::Char(ch) => match normalize(ch, ev.shift) {
+                // Digits and punctuation only join a composition already
+                // under way (D13); alone they go straight to the app.
+                Some(_) if !composing && !ch.is_ascii_alphabetic() => pass(),
                 Some(stroke) => {
-                    self.strokes.push(stroke);
+                    self.edit_at(self.caret);
+                    self.strokes.insert(self.caret, stroke);
+                    self.caret += 1;
                     self.redecode(true);
                     self.composing_response()
                 }
@@ -151,27 +158,33 @@ impl Engine {
             Key::Space | Key::Enter | Key::Other => self.finish(),
             _ if !composing => pass(),
             Key::Backspace => {
-                self.strokes.pop();
-                let len = self.strokes.len();
-                self.segs.retain(|s| s.end <= len);
-                self.lattice.truncate(len.saturating_sub(self.lattice_from));
-                if len == 0 {
-                    self.focused = 0;
+                // D9: cancels the keystroke just before the caret.
+                if self.caret == 0 {
+                    return self.composing_response();
+                }
+                self.caret -= 1;
+                self.edit_at(self.caret);
+                self.strokes.remove(self.caret);
+                if self.strokes.is_empty() {
+                    self.segs.clear();
+                    self.lattice = Lattice::default();
+                    self.lattice_from = 0;
                     return Response { handled: true, commit: String::new(), preedit: None };
                 }
                 self.redecode(true);
                 self.composing_response()
             }
             Key::Left => {
-                self.focused = self.focused.saturating_sub(1);
+                self.caret = self.caret.saturating_sub(1);
                 self.composing_response()
             }
             Key::Right => {
-                self.focused = (self.focused + 1).min(self.segs.len() - 1);
+                self.caret = (self.caret + 1).min(self.strokes.len());
                 self.composing_response()
             }
             Key::Up | Key::Down => {
-                let seg = &mut self.segs[self.focused];
+                let focused = self.focused();
+                let seg = &mut self.segs[focused];
                 let n = seg.candidates.len();
                 seg.selected = if ev.key == Key::Down {
                     (seg.selected + 1) % n
@@ -247,11 +260,11 @@ impl Engine {
         if self.segs.last().is_some_and(|s| !s.pinned) {
             self.redecode(false);
         }
-        let commit: String = self.segments().iter().map(|s| s.text.as_str()).collect();
+        let commit: String = self.segments(None).iter().map(|s| s.text.as_str()).collect();
         self.context = text_lang(&commit).or(self.context);
         self.strokes.clear();
         self.segs.clear();
-        self.focused = 0;
+        self.caret = 0;
         self.lattice = Lattice::default();
         self.lattice_from = 0;
         Response { handled: false, commit, preedit: None }
@@ -279,16 +292,44 @@ impl Engine {
             selected: 0,
             pinned: false,
         }));
-        self.focused = self.segs.len().saturating_sub(1);
     }
 
-    fn segments(&self) -> Vec<Segment> {
+    /// Prepares an edit of `strokes[i]` (insert before it or remove it): the
+    /// segments reaching past `i` are read again, so they lose their pin, and
+    /// the lattice keeps only the positions before `i`.
+    fn edit_at(&mut self, i: usize) {
+        for s in self.segs.iter_mut().filter(|s| s.end > i) {
+            s.pinned = false;
+        }
+        self.lattice.truncate(i.saturating_sub(self.lattice_from));
+    }
+
+    /// The segment showing the caret as raw keystrokes (D8); none while the
+    /// caret is at the end. Rule: the first segment with `caret <= end`, so at
+    /// a boundary the segment to the caret's LEFT opens (moving left from the
+    /// end of 単価|さん opens 単価 at its last key; typing there extends it),
+    /// and at 0 the first segment opens.
+    fn expanded(&self) -> Option<usize> {
+        if self.caret >= self.strokes.len() {
+            return None;
+        }
+        self.segs.iter().position(|s| self.caret <= s.end)
+    }
+
+    /// The segment Up/Down act on.
+    fn focused(&self) -> usize {
+        self.expanded().unwrap_or(self.segs.len() - 1)
+    }
+
+    /// Segments as shown; `raw` is the index of the one displayed as typed.
+    fn segments(&self, raw: Option<usize>) -> Vec<Segment> {
         self.segs
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(k, s)| {
                 let top = &s.candidates[s.selected];
                 Segment {
-                    text: top.text.clone(),
+                    text: if raw == Some(k) { keys(&self.strokes[s.start..s.end]) } else { top.text.clone() },
                     lang: top.lang,
                     candidates: s.candidates.clone(),
                     selected: s.selected,
@@ -299,10 +340,19 @@ impl Engine {
 
     fn composing_response(&self) -> Response {
         debug_assert!(self.segs.iter().all(|s| s.start < s.end));
+        let expanded = self.expanded();
+        let segments = self.segments(expanded);
+        let cursor = match expanded {
+            Some(k) => {
+                let before: usize = segments[..k].iter().map(|s| s.text.chars().count()).sum();
+                before + self.caret - self.segs[k].start
+            }
+            None => segments.iter().map(|s| s.text.chars().count()).sum(),
+        };
         Response {
             handled: true,
             commit: String::new(),
-            preedit: Some(Preedit { segments: self.segments(), focused: self.focused }),
+            preedit: Some(Preedit { segments, focused: self.focused(), cursor, expanded }),
         }
     }
 }
@@ -433,14 +483,37 @@ mod tests {
         assert_eq!(r, Response { handled: false, commit: String::new(), preedit: None });
     }
 
+    // Catches a lone digit/punctuation opening a composition (user: "선행 버퍼가 없는
+    // 상태로 숫자/특수문자만 입력하는 경우, 즉시 입력 처리"): it must reach the app
+    // untouched, and a letter after it starts a fresh composition.
+    #[test]
+    fn idle_digit_and_punctuation_pass_through() {
+        let mut e = Engine::new();
+        for b in [b'0', b'.', b'-'] {
+            let r = e.key(KeyEvent::new(Key::Char(b)));
+            assert_eq!(r, Response { handled: false, commit: String::new(), preedit: None });
+        }
+        assert_eq!(preedit_text(&type_str(&mut e, "rk")), "가");
+    }
+
+    // Catches repeated lone jamo losing to English (user: "zzzzz 는 ㅋㅋㅋㅋㅋ 임").
+    #[test]
+    fn repeated_lone_jamo_win_as_korean() {
+        for (keys, want) in [("zzzzz", "ㅋㅋㅋㅋㅋ"), ("gggg", "ㅎㅎㅎㅎ"), ("bb", "ㅠㅠ")] {
+            let r = type_str(&mut Engine::new(), keys);
+            assert_eq!(preedit_text(&r), want, "{keys}");
+        }
+    }
+
     // Catches D13 regressions: digits/punctuation join the composition next to Hangul.
+    // Starts with a letter so the digits are mid-composition, not idle.
     #[test]
     fn digits_units_and_korean_commit_together() {
         let mut e = Engine::new();
-        let r = type_str(&mut e, "0.1mmwjdeh");
-        assert_eq!(preedit_text(&r), "0.1mm정도");
+        let r = type_str(&mut e, "rk0.1mmwjdeh");
+        assert_eq!(preedit_text(&r), "가0.1mm정도");
         let r = press(&mut e, Key::Space);
-        assert_eq!(r.commit, "0.1mm정도");
+        assert_eq!(r.commit, "가0.1mm정도");
         assert!(!r.handled);
     }
 
@@ -457,21 +530,112 @@ mod tests {
         assert_eq!(r.preedit.unwrap().segments[0].selected, 0);
     }
 
-    // Catches D8 regressions: Left/Right moves focus across segments and Up/Down follows it.
+    fn strokes_of(e: &Engine) -> String {
+        keys(&e.strokes)
+    }
+
+    // Catches Left/Right still hopping between segments: D8 moves the caret one
+    // keystroke, expands the segment it sits in, and Up/Down follow that segment.
     #[test]
-    fn left_right_move_focus() {
+    fn left_right_move_caret_and_expand_segment() {
         let mut e = Engine::new();
         let r = type_str(&mut e, "0.1mmwjdeh");
-        assert!(r.preedit.as_ref().unwrap().segments.len() >= 2);
-        assert_eq!(r.preedit.unwrap().focused, 1);
+        let p = r.preedit.unwrap();
+        assert!(p.segments.len() >= 2);
+        assert_eq!((p.focused, p.expanded), (p.segments.len() - 1, None));
+        let converted: String = p.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(p.cursor, converted.chars().count());
         let r = press(&mut e, Key::Left);
-        assert_eq!(r.preedit.as_ref().unwrap().focused, 0);
+        let p = r.preedit.unwrap();
+        // Caret before the last key: the last segment shows what was typed.
+        assert_eq!(p.expanded, Some(p.segments.len() - 1));
+        assert_eq!(p.segments.last().unwrap().text, keys(&e.strokes[e.segs.last().unwrap().start..]));
         let r = press(&mut e, Key::Down);
         let p = r.preedit.unwrap();
-        assert_eq!(p.segments[0].selected, 1);
-        assert_eq!(p.segments[1].selected, 0);
+        assert_eq!(p.segments.last().unwrap().selected, 1);
+        assert_eq!(p.segments[0].selected, 0);
         let r = press(&mut e, Key::Right);
-        assert_eq!(r.preedit.unwrap().focused, 1);
+        let p = r.preedit.unwrap();
+        assert_eq!((p.expanded, p.focused), (None, p.segments.len() - 1));
+    }
+
+    // Catches the user's case: 単価さん typed where 田中さん was meant; an a
+    // inserted between "tan" and "ka" must re-read as 田中 (here: any reading
+    // change), with the caret after the new key and the typed order kept.
+    #[test]
+    fn insert_mid_composition_rereads_and_keeps_caret() {
+        let mut e = Engine::new();
+        type_str(&mut e, "tankasann");
+        for _ in 0..6 {
+            press(&mut e, Key::Left);
+        }
+        assert_eq!(e.caret, 3);
+        let r = press(&mut e, Key::Char(b'a'));
+        assert_eq!(strokes_of(&e), "tanakasann");
+        assert_eq!(e.caret, 4);
+        let p = r.preedit.unwrap();
+        let expanded = p.expanded.unwrap();
+        assert_eq!(p.segments[expanded].text.get(..4), Some("tana"));
+        assert_eq!(p.cursor, 4);
+        let r = press(&mut e, Key::Space);
+        assert!(!r.commit.contains("tana"), "commit is converted text, not raw: {}", r.commit);
+    }
+
+    // Catches the caret running off either end (D8: arrows stop).
+    #[test]
+    fn arrows_stop_at_both_ends() {
+        let mut e = Engine::new();
+        type_str(&mut e, "dkssud");
+        let r = press(&mut e, Key::Right);
+        assert!(r.handled && r.preedit.unwrap().expanded.is_none());
+        for _ in 0..10 {
+            press(&mut e, Key::Left);
+        }
+        assert_eq!(e.caret, 0);
+        let p = press(&mut e, Key::Left).preedit.unwrap();
+        assert_eq!((p.cursor, p.expanded), (0, Some(0)));
+        for _ in 0..10 {
+            press(&mut e, Key::Right);
+        }
+        assert_eq!(e.caret, 6);
+    }
+
+    // Catches D9 drift: Backspace removes the key before the caret, not the last one,
+    // and is a handled no-op at the start.
+    #[test]
+    fn backspace_mid_removes_stroke_before_caret() {
+        let mut e = Engine::new();
+        type_str(&mut e, "abcdef");
+        for _ in 0..3 {
+            press(&mut e, Key::Left);
+        }
+        press(&mut e, Key::Backspace);
+        assert_eq!((strokes_of(&e).as_str(), e.caret), ("abdef", 2));
+        press(&mut e, Key::Left);
+        press(&mut e, Key::Left);
+        let r = press(&mut e, Key::Backspace);
+        assert!(r.handled && r.preedit.is_some());
+        assert_eq!(strokes_of(&e), "abdef");
+    }
+
+    // Catches an insert in the middle landing at the end, and pinned
+    // segments surviving an edit that touches them.
+    #[test]
+    fn insert_mid_korean_keeps_key_order_and_unpins() {
+        let mut e = Engine::new();
+        type_str(&mut e, "dkssudgktpdy");
+        press(&mut e, Key::Down);
+        for _ in 0..3 {
+            press(&mut e, Key::Left);
+        }
+        press(&mut e, Key::Char(b'r'));
+        assert_eq!(strokes_of(&e), "dkssudgktrpdy");
+        assert_eq!(e.caret, 10);
+        assert!(e.segs.iter().all(|s| !s.pinned || s.end <= 3));
+        let full = crate::decode::decode(&e.strokes, &e.interpreters, e.scorer.as_ref());
+        let got: Vec<_> = e.segs.iter().map(|s| (s.start, s.end)).collect();
+        let want: Vec<_> = full.into_iter().map(|s| (s.start, s.end)).collect();
+        assert_eq!(got, want);
     }
 
     // Catches a pinned segment being re-read by later keystrokes, or staying pinned after Backspace enters it.
@@ -646,7 +810,7 @@ mod tests {
     // and what was typed.
     #[test]
     fn explain_matches_the_decoder() {
-        for w in ["Rustfmf", "rustno", "Signing", "konnichiha", "0.1mmwjdeh", "dkssudgktpdy", "Qk"] {
+        for w in ["Rustfmf", "rustno", "Signing", "konnichiha", "rk0.1mmwjdeh", "dkssudgktpdy", "Qk"] {
             let mut e = Engine::new();
             let p = type_str(&mut e, w).preedit.unwrap();
             let x = e.explain();
