@@ -15,6 +15,14 @@ pub trait Scorer {
     /// May be negative: it can re-score `next` under a model for what follows
     /// a word (a particle) in place of its `score`. `strokes` is `next`'s span.
     fn mid_word_switch_penalty(&self, prev: Lang, strokes: &[Stroke], next: &Candidate) -> f32;
+    /// Added to `score` when the span ends at the last keystroke and that is a
+    /// letter, so the word may still go on: how much likelier the candidate
+    /// is as the start of a word than as a whole one. Scoring the word being
+    /// typed as finished flips the reading at every key (`wor` -> 재기 ->
+    /// `world`). The default is 0.
+    fn unfinished_bonus(&self, _strokes: &[Stroke], _candidate: &Candidate) -> f32 {
+        0.0
+    }
     /// `score` split into named terms that sum to it, for display
     /// (`Engine::explain`). The default is the score as one term.
     fn explain(&self, strokes: &[Stroke], candidate: &Candidate, rank: usize) -> Vec<Term> {
@@ -191,6 +199,31 @@ impl Scorer for BaselineScorer {
 
     fn segment_penalty(&self) -> f32 {
         SEGMENT_PENALTY
+    }
+
+    fn unfinished_bonus(&self, strokes: &[Stroke], candidate: &Candidate) -> f32 {
+        if !strokes.last().is_some_and(|s| s.ch.is_ascii_lowercase()) {
+            return 0.0;
+        }
+        let text = &candidate.text;
+        match candidate.lang {
+            Lang::En => {
+                let word = &text[text.rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |i| i + 1)..];
+                lm::en_prefix(word) - lm::en_word(word)
+            }
+            Lang::Ko => {
+                let last = text.chars().next_back().expect("a span reads as some text");
+                let whole = korean_logp(&last.to_string());
+                lm::ko_prefix(last).map_or(0.0, |p| (p - whole).max(0.0))
+            }
+            Lang::Ja if candidate.cost.is_some() => {
+                let romaji: String = strokes.iter().map(|s| s.ch as char).collect();
+                let readings = romaji::to_hiragana(&romaji);
+                let best = |f: fn(&str) -> f32| readings.iter().map(|r| f(r)).fold(f32::MIN, f32::max);
+                best(lm::ja_prefix) - best(lm::ja_reading)
+            }
+            Lang::Ja => 0.0,
+        }
     }
 
     fn mid_word_switch_penalty(&self, prev: Lang, strokes: &[Stroke], next: &Candidate) -> f32 {

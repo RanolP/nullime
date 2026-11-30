@@ -46,7 +46,11 @@ pub struct CandidateExplanation {
     /// selected one (`Scorer::mid_word_switch_penalty`); 0 when the boundary
     /// does not cut a word.
     pub switch: f32,
-    /// `score - segment_penalty - switch`: what choosing it adds to the path.
+    /// Added to the last segment's score while its word may still go on
+    /// (`Scorer::unfinished_bonus`); 0 for the other segments.
+    pub unfinished: f32,
+    /// `score + unfinished - segment_penalty - switch`: what choosing it adds
+    /// to the path.
     pub net: f32,
 }
 
@@ -125,7 +129,7 @@ impl Engine {
             Key::Char(ch) => match normalize(ch, ev.shift) {
                 Some(stroke) => {
                     self.strokes.push(stroke);
-                    self.redecode();
+                    self.redecode(true);
                     self.composing_response()
                 }
                 None => self.finish(),
@@ -141,7 +145,7 @@ impl Engine {
                     self.focused = 0;
                     return Response { handled: true, commit: String::new(), preedit: None };
                 }
-                self.redecode();
+                self.redecode(true);
                 self.composing_response()
             }
             Key::Left => {
@@ -182,6 +186,7 @@ impl Engine {
                 // its first span pays no switch against the pinned one.
                 let prev = (k > 0 && seg.start != self.lattice_from && decode::mid_word(&self.strokes, seg.start))
                     .then(|| self.segs[k - 1].candidates[self.segs[k - 1].selected].lang);
+                let open = !seg.pinned && seg.end == self.strokes.len();
                 let candidates = seg
                     .candidates
                     .iter()
@@ -193,13 +198,15 @@ impl Engine {
                             None => vec![Term { name: "unread", value: *score }],
                         };
                         let switch = prev.map_or(0.0, |p| scorer.mid_word_switch_penalty(p, strokes, c));
+                        let unfinished = if open { scorer.unfinished_bonus(strokes, c) } else { 0.0 };
                         CandidateExplanation {
                             text: c.text.clone(),
                             lang: c.lang,
                             score: *score,
                             terms,
                             switch,
-                            net: score - penalty - switch,
+                            unfinished,
+                            net: score + unfinished - penalty - switch,
                         }
                     })
                     .collect();
@@ -215,6 +222,11 @@ impl Engine {
     }
 
     fn finish(&mut self) -> Response {
+        // The word is done now, so the last segment is read as a finished
+        // word; while typing it was read as one that may go on.
+        if self.segs.last().is_some_and(|s| !s.pinned) {
+            self.redecode(false);
+        }
         let commit = self.segments().iter().map(|s| s.text.as_str()).collect();
         self.strokes.clear();
         self.segs.clear();
@@ -224,8 +236,9 @@ impl Engine {
         Response { handled: false, commit, preedit: None }
     }
 
-    /// Re-reads everything after the last pinned segment.
-    fn redecode(&mut self) {
+    /// Re-reads everything after the last pinned segment, the last segment as
+    /// a word still being typed when `unfinished` (`Lattice::spans`).
+    fn redecode(&mut self, unfinished: bool) {
         let keep = self.segs.iter().rposition(|s| s.pinned).map_or(0, |i| i + 1);
         self.segs.truncate(keep);
         let from = self.segs.last().map_or(0, |s| s.end);
@@ -236,7 +249,7 @@ impl Engine {
         let tail = &self.strokes[from..];
         self.lattice.truncate(self.lattice.len().min(tail.len()));
         self.lattice.extend(tail, &self.interpreters, self.scorer.as_ref());
-        let spans = self.lattice.spans();
+        let spans = self.lattice.spans(unfinished);
         self.segs.extend(spans.into_iter().map(|span| Seg {
             start: from + span.start,
             end: from + span.end,
@@ -523,18 +536,31 @@ mod tests {
 
     // Japanese scored a flat gain per letter minus the path cost, so any kana
     // reading of an unlisted English word beat it: `api` -> あぴ, `node` ->
-    // ので, `tokyo` -> と木ょ. Real romaji must still convert.
+    // ので, `tokyo` -> と木ょ. Real romaji must still convert. Checks the
+    // commit: while typing, `node` may still show no|で, as the start of a
+    // longer word.
     #[test]
     fn romaji_nonwords_stay_english() {
-        for w in ["api", "node", "tokyo", "engine"] {
-            let p = type_str(&mut Engine::new(), w).preedit.unwrap();
-            let segs: Vec<_> = p.segments.iter().map(|s| (s.text.as_str(), s.lang)).collect();
-            assert_eq!(segs, [(w, Lang::En)], "{w}");
+        for (w, want) in [("api", "api"), ("node", "node"), ("tokyo", "tokyo"), ("engine", "engine"), ("watashi", "私"), ("kitte", "切手"), ("toukyou", "とうきょう")] {
+            let mut e = Engine::new();
+            type_str(&mut e, w);
+            assert_eq!(press(&mut e, Key::Space).commit, want, "{w}");
         }
-        for (w, ja) in [("watashi", "私"), ("kitte", "切手"), ("toukyou", "とうきょう")] {
-            let p = type_str(&mut Engine::new(), w).preedit.unwrap();
-            let segs: Vec<_> = p.segments.iter().map(|s| (s.text.as_str(), s.lang)).collect();
-            assert_eq!(segs, [(ja, Lang::Ja)], "{w}");
+    }
+
+    // Scoring the word being typed as if it ended at every key flipped its
+    // language back and forth: `world` showed w, 재, wor, 재기, world.
+    #[test]
+    fn word_being_typed_keeps_its_language() {
+        for (w, lang) in [("world", Lang::En), ("the", Lang::En), ("quick", Lang::En), ("dkssud", Lang::Ko), ("gksrmf", Lang::Ko)] {
+            let mut e = Engine::new();
+            for k in 1..=w.len() {
+                let r = press(&mut e, Key::Char(w.as_bytes()[k - 1]));
+                let langs: Vec<_> = r.preedit.unwrap().segments.iter().map(|s| s.lang).collect();
+                if k >= 2 {
+                    assert_eq!(langs, [lang], "{w} after {}", &w[..k]);
+                }
+            }
         }
     }
 

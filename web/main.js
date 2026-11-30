@@ -250,7 +250,7 @@ function renderExplanation() {
     head.append(`칸 ${i + 1} `, keys, seg.pinned ? ' (고정)' : '');
     const table = document.createElement('table');
     const hr = table.createTHead().insertRow();
-    for (const h of ['후보', '언어', '점수', '구성', '전환', '경로 기여']) {
+    for (const h of ['후보', '언어', '점수', '구성', '입력 중', '전환', '경로 기여']) {
       const th = document.createElement('th');
       th.textContent = h;
       hr.append(th);
@@ -266,6 +266,7 @@ function renderExplanation() {
       cell(row, '').append(lang);
       cell(row, num(c.score), 'num');
       cell(row, c.terms.map((t) => `${TERM_LABELS[t.name] ?? t.name} ${num(t.value)}`).join(' · '), 'terms');
+      cell(row, c.unfinished ? num(c.unfinished) : '', 'num');
       cell(row, c.switch ? num(-c.switch) : '', 'num');
       cell(row, num(c.net), 'num');
     });
@@ -273,7 +274,7 @@ function renderExplanation() {
   });
   const foot = document.createElement('p');
   foot.className = 'total';
-  foot.textContent = `경로 점수 ${num(total)} = 고른 후보의 경로 기여 합. 경로 기여 = 점수 - 칸 벌점 ${x.segment_penalty} + 전환(한 단어 안에서 언어가 바뀌는 경계에만 붙는다). 키 입력열: ${x.keys}`;
+  foot.textContent = `경로 점수 ${num(total)} = 고른 후보의 경로 기여 합. 경로 기여 = 점수 + 입력 중 - 칸 벌점 ${x.segment_penalty} + 전환(한 단어 안에서 언어가 바뀌는 경계에만 붙는다). 입력 중은 마지막 칸을 아직 이어질 수 있는 단어로 볼 때 더하는 값이고, 확정할 때는 빼고 다시 고른다. 키 입력열: ${x.keys}`;
   explainEl.append(foot);
 }
 

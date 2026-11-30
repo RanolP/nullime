@@ -63,7 +63,8 @@ pub fn run(asset: &Path, tsv: Option<&Path>, ajimee: Option<&Path>, mixed: Optio
 }
 
 /// Types `keys` into a fresh engine. Returns the text the app ends up with and
-/// the segments shown before each commit, for miss reports.
+/// the segments shown before each commit, for miss reports. The two can
+/// differ: commit reads the last word as finished, the display as unfinished.
 fn type_line(asset: &JaAsset, keys: &str) -> (String, String) {
     let mut engine = Engine::with_ja_dictionary(asset.clone());
     let (mut text, mut shown, mut last) = (String::new(), String::new(), String::new());
@@ -114,7 +115,7 @@ fn mixed_bench(asset: &JaAsset, path: &Path) -> Result<(), String> {
         if accepted.contains(&got.as_str()) {
             group.2 += 1;
         } else {
-            println!("miss\tmixed\t{keys}\texpected {}\tgot {shown}", accepted[0]);
+            println!("miss\tmixed\t{keys}\texpected {}\tgot {got}\tshown {shown}", accepted[0]);
         }
     }
     for (name, cases, hits) in &groups {

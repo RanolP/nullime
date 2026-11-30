@@ -81,12 +81,26 @@ pub struct Lattice {
     /// `nodes[j]` holds the best paths covering `strokes[..j]`, at most one
     /// per language; `nodes[0]` is the empty path.
     nodes: Vec<Vec<Node>>,
+    /// `open[j]` is the same with the last span scored as a word still being
+    /// typed (`Scorer::unfinished_bonus`); only the last position's is read,
+    /// and its paths continue through `nodes`.
+    open: Vec<Vec<Node>>,
 }
 
 impl Default for Lattice {
     fn default() -> Self {
-        let empty = Node { best: 0.0, start: 0, candidates: Vec::new(), lang: None, prev: None };
-        Lattice { nodes: vec![vec![empty]] }
+        let empty = || Node { best: 0.0, start: 0, candidates: Vec::new(), lang: None, prev: None };
+        Lattice { nodes: vec![vec![empty()]], open: vec![vec![empty()]] }
+    }
+}
+
+/// Keeps `node` in `best` if it beats the path there with the same last-span
+/// language.
+fn keep_best(best: &mut Vec<Node>, node: Node) {
+    match best.iter().position(|n| n.lang == node.lang) {
+        Some(k) if node.best > best[k].best => best[k] = node,
+        Some(_) => {}
+        None => best.push(node),
     }
 }
 
@@ -108,6 +122,7 @@ impl Lattice {
 
     pub fn truncate(&mut self, len: usize) {
         self.nodes.truncate(len + 1);
+        self.open.truncate(len + 1);
     }
 
     /// Extends the lattice to cover all of `strokes`, whose first `self.len()`
@@ -119,54 +134,59 @@ impl Lattice {
         scorer: &dyn Scorer,
     ) {
         for end in self.len() + 1..=strokes.len() {
-            let mut best: Vec<Node> = Vec::new();
+            let (mut best, mut open): (Vec<Node>, Vec<Node>) = (Vec::new(), Vec::new());
             for start in end.saturating_sub(MAX_SPAN)..end {
-                let cands = candidates(&strokes[start..end], interpreters, scorer);
+                let span = &strokes[start..end];
+                let cands = candidates(span, interpreters, scorer);
                 let mid = mid_word(strokes, start);
                 for (i, (cand, score, _)) in cands.iter().enumerate() {
                     // Only each language's best candidate can start a best path.
                     if cands[..i].iter().any(|(c, _, _)| c.lang == cand.lang) {
                         continue;
                     }
+                    let unfinished = scorer.unfinished_bonus(span, cand);
                     for prev in &self.nodes[start] {
                         let switch = match prev.lang {
-                            Some(p) if mid => scorer.mid_word_switch_penalty(p, &strokes[start..end], cand),
+                            Some(p) if mid => scorer.mid_word_switch_penalty(p, span, cand),
                             _ => 0.0,
                         };
                         let total = prev.best + score - scorer.segment_penalty() - switch;
-                        let slot = best.iter().position(|n| n.lang == Some(cand.lang));
-                        if slot.is_some_and(|k| total <= best[k].best) {
+                        let beats = |best: &[Node], total: f32| {
+                            best.iter().find(|n| n.lang == Some(cand.lang)).is_none_or(|n| total > n.best)
+                        };
+                        if !beats(&best, total) && !beats(&open, total + unfinished) {
                             continue;
                         }
                         // The path's reading goes first; the rest keep score order.
                         let mut ordered: Vec<Candidate> = cands.iter().map(|(c, _, _)| c.clone()).collect();
                         ordered[..=i].rotate_right(1);
-                        let node = Node {
-                            best: total,
+                        let node = |best| Node {
+                            best,
                             start,
-                            candidates: ordered,
+                            candidates: ordered.clone(),
                             lang: Some(cand.lang),
                             prev: prev.lang,
                         };
-                        match slot {
-                            Some(k) => best[k] = node,
-                            None => best.push(node),
-                        }
+                        keep_best(&mut open, node(total + unfinished));
+                        keep_best(&mut best, node(total));
                     }
                 }
             }
             assert!(!best.is_empty(), "end > start and candidates are never empty");
             self.nodes.push(best);
+            self.open.push(open);
         }
     }
 
-    /// The best path's spans, in order.
-    pub fn spans(&self) -> Vec<Span> {
+    /// The best path's spans, in order. With `unfinished` the last span is
+    /// read as a word that may still go on, for display while typing; without
+    /// it, as a finished word, for commit.
+    pub fn spans(&self, unfinished: bool) -> Vec<Span> {
         let mut spans = Vec::new();
         let mut end = self.len();
+        let last = if unfinished { &self.open[end] } else { &self.nodes[end] };
         // First of equals, so ties keep the order nodes were found in.
-        let Some(mut node) =
-            self.nodes[end].iter().reduce(|a, b| if b.best > a.best { b } else { a })
+        let Some(mut node) = last.iter().reduce(|a, b| if b.best > a.best { b } else { a })
         else {
             return spans;
         };
@@ -189,5 +209,5 @@ pub fn decode(
 ) -> Vec<Span> {
     let mut lattice = Lattice::default();
     lattice.extend(strokes, interpreters, scorer);
-    lattice.spans()
+    lattice.spans(false)
 }

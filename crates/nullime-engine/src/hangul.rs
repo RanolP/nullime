@@ -180,6 +180,37 @@ pub fn compose(strokes: &[Stroke]) -> String {
     out
 }
 
+/// What `c`, the last character of a word still being typed, may still turn
+/// into as keys are added: the syllables it can grow into (gaining a final, a
+/// compound vowel or a compound final; every syllable with it as initial for
+/// a lone consonant), and, when its final can move on to start the next
+/// syllable, the syllable left behind with the moving consonant (`잭` ->
+/// `재` + `ㄱ`, as in 재기). Empty for anything that cannot grow.
+pub fn continuations(c: char) -> (Vec<char>, Option<(char, char)>) {
+    let syllable = |i: usize, v: usize, f: usize| char::from_u32(0xAC00 + ((i * 21 + v) * 28 + f) as u32).unwrap();
+    if let Some(i) = CHOSEONG.iter().position(|&x| x == c) {
+        return ((0..21 * 28).map(|k| syllable(i, k / 28, k % 28)).collect(), None);
+    }
+    let Some(k) = (c as u32).checked_sub(0xAC00).filter(|&k| k < 11172).map(|k| k as usize) else {
+        return (Vec::new(), None);
+    };
+    let (i, v, f) = (k / 28 / 21, k / 28 % 21, k % 28);
+    if f == 0 {
+        let vowel = char::from_u32('ㅏ' as u32 + v as u32).unwrap();
+        let vowels = std::iter::once(vowel).chain(COMPOUND_VOWELS.iter().filter(|t| t.0 == vowel).map(|t| t.2));
+        let grown = vowels.flat_map(|w| (0..28).map(move |f| syllable(i, w as usize - 'ㅏ' as usize, f))).collect();
+        return (grown, None);
+    }
+    let fin = JONGSEONG[f];
+    let finals = std::iter::once(fin).chain(COMPOUND_FINALS.iter().filter(|t| t.0 == fin).map(|t| t.2));
+    let grown = finals.map(|g| syllable(i, v, JONGSEONG.iter().position(|&x| x == g).unwrap())).collect();
+    let (keep, moved) = match split_final(fin) {
+        Some((a, b)) => (JONGSEONG.iter().position(|&x| x == a).unwrap(), b),
+        None => (0, fin),
+    };
+    (grown, CHOSEONG.contains(&moved).then(|| (syllable(i, v, keep), moved)))
+}
+
 pub fn is_lone_jamo(c: char) -> bool {
     ('\u{3131}'..='\u{3163}').contains(&c)
 }
