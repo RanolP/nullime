@@ -332,6 +332,8 @@ editor.addEventListener('keydown', (e) => {
     if (key === KEY.Backspace) { e.preventDefault(); deleteSelection(); render(); return; }
     if (key === KEY.Char || key === KEY.Space || key === KEY.Enter) deleteSelection();
   }
+  // A new composition leans toward the language of the text before the caret.
+  if (!preedit) engine.setContext(chars.slice(0, caret).join(''));
   const res = engine.key(key, ch, shift, modifier);
   // Modifier combos and unmapped keys (Ctrl+R, F5, Tab, ...) keep the browser default;
   // the engine already flushed any composition for them.

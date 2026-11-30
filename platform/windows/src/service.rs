@@ -249,6 +249,8 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
 
     fn OnSetFocus(&self, _focus: Ref<ITfDocumentMgr>, _previous: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
         self.flush();
+        // The engine's context came from the previous document's commits.
+        self.engine.borrow_mut().set_context("");
         Ok(())
     }
 

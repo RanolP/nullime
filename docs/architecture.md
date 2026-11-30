@@ -89,6 +89,8 @@ serde로 내보낼 때 `cost`가 `None`이면 필드를 생략한다.
 - 마지막 칸은 아직 치는 중인 단어다. 조합 창에 보일 경로를 고를 때는 그 칸 점수에 `Scorer::unfinished_bonus`를 더한다. 그 단어로 끝날 확률 대신 그 단어로 시작할 확률로 매기는 것이다. 이것이 없으면 키마다 단어가 거기서 끝난다고 보고 매겨서, 치는 동안 언어가 오락가락한다 (`world`: `w` → `재` → `wor` → `재기` → `world`). 확정(스페이스, 엔터, 그 밖의 확정 키, `reset()`)할 때는 단어가 끝났으므로 이 값을 빼고 마지막 칸을 다시 고른다. 그래서 확정 텍스트가 직전 조합 창과 다를 수 있다 (`mixed.tsv`에서 Mozc 기준 `sudo` → `녀애`, `tokyo`, `GitHubni` → `GitHubに` 셋). 사용자가 고정한 마지막 칸은 다시 고르지 않는다.
   - lattice는 위치마다 끝난 단어로 본 최고 경로(`nodes`)와, 마지막 칸만 치는 중으로 본 최고 경로(`open`)를 언어별로 둔다. `open` 경로도 그 앞은 `nodes`를 따른다.
   - `mixed.tsv`에서 앞서 친 키의 언어를 바꾼 키는 551개 중 147개(표본 사전)·155개(Mozc)에서 100개·102개로 줄었고, 정확도는 그대로다(Mozc 49/54). 남은 것은 주로 끝에 남은 로마자 자음이다 (`私はh`가 `私は|h` 영어 칸이 된다).
+- 문맥: `Engine::set_context(커서 앞 텍스트)`가 그 텍스트의 마지막 글자의 언어(라틴 문자 En, 한글 Ko, 가나·한자 Ja)를 기억한다. 다음 조합의 첫 칸이 그 언어와 다르면 `Scorer::context_switch_penalty`를 뺀다(`BaselineScorer`는 3). 엔진은 자기가 확정한 텍스트로 문맥을 갱신한다. 조합 중에는 시작할 때의 문맥을 쓴다. 그래서 `sudo`는 영어 뒤에서 `sudo`, `go`는 한국어 뒤에서 `해`가 된다. 웹 데모는 조합을 시작하는 키마다 캐럿 앞 텍스트를 넘기고, Windows는 문서 포커스가 바뀌면 문맥을 비운다. 벌점이 4 이상이면 `npm install gndp`의 `후에`가 `gn에`로 무너진다.
+  - 셸 명령어: 영어 문맥 뒤 첫 칸이 `english::CLI_WORDS`(`cmd`, `rm`, `dir`, `cp`, `du` 같은 명령어와 인자, 대소문자 무시)와 같은 영어 후보면 벌점 대신 10을 더 준다(값이 음수인 벌점). 글자 trigram은 이 단어들을 아무 키나 친 것으로 보아 두벌식 읽기(`층`, `그`, `약`, `체`, `여`)가 이긴다. `cmd`는 `층`보다 11.1 낮아서 8.1보다 작으면 `open cmd`가 `open 층`이 된다. 문맥이 없거나 한국어면 주지 않으므로 `아파트 cmd`는 `아파트 층`이다.
 - 해석은 점진적이다 (`decode::Lattice`). 위치 j까지의 최고 경로는 `keys[..j]`에만 달려 있으므로, 키 하나를 더하면 그 키에서 끝나는 구간(최대 32개)만 계산하고 백스페이스는 마지막 노드를 버린다. 고정 칸이 바뀌어 다시 해석할 시작점이 달라지면 그 뒤를 새로 계산한다. 결과는 매번 처음부터 해석한 것과 같다.
 - 어떤 해석기도 읽지 못한 구간은 키를 입력한 그대로(`En`) 낮은 점수(키당 -10)의 후보 하나로 둔다. 그래서 모든 칸은 후보가 하나 이상이다.
 - 교체 지점: `Interpreter`(구간 → 후보, 언어별 선호 순서), `Scorer`(`score(strokes, candidate, rank)`는 높을수록 좋은 점수, `explain(strokes, candidate, rank)`는 그 점수를 합이 같은 이름 붙은 항으로 나눈 것이고(기본은 항 하나), `unfinished_bonus(strokes, candidate)`는 마지막 키 입력에서 끝나는 칸이 영문자 키로 끝날 때 조합 창 경로에만 더하는 값(기본 0)이며, `segment_penalty()`와 `mid_word_switch_penalty(prev, strokes, next)`는 경로 점수에서 빼는 벌점이며 뒤의 것은 단어 안 경계에서만 불린다. `next`는 뒤 칸의 후보, `strokes`는 그 칸의 키 입력이고, 그 칸을 다시 매기는 경우 음수일 수 있다), `kanji::Dictionary`·`kanji::Connection`(아래 "일본어 변환"). `Engine::with_parts(interpreters, scorer)`로 갈아 끼운다.
@@ -186,6 +188,7 @@ impl Engine {
     pub fn with_ja_dictionary(asset: JaAsset) -> Engine;
     pub fn key(&mut self, ev: KeyEvent) -> Response;
     pub fn reset(&mut self) -> Response; // 포커스 이동 등에서 조합을 확정하고 닫는다
+    pub fn set_context(&mut self, before_cursor: &str); // 다음 조합의 첫 칸이 기울 언어
     pub fn explain(&self) -> Explanation; // 표시용: 지금 조합의 점수 분석
 }
 ```
@@ -196,7 +199,7 @@ impl Engine {
 
 플랫폼마다 표준 바인딩 도구를 쓴다. C ABI를 손으로 짜지 않는다.
 
-- 웹: `crates/nullime-wasm`이 wasm-bindgen으로 `Engine`을 JS 클래스로 내보낸다. `Response`는 serde로 JS 객체가 된다. 필드 이름은 Rust 그대로(snake_case)이고, `lang`은 문자열 `"En"`/`"Ko"`/`"Ja"`, `preedit`가 없으면 `null`이다 (`serde_wasm_bindgen::Serializer::json_compatible`). JS 쪽 API는 `new Engine()`, `Engine.withDictionary(bytes)`(`Uint8Array`, 잘못된 파일이면 예외), `engine.dictionaryEntries`(사전 항목 수, 샘플 사전이면 `undefined`), `engine.key(key, ch, shift, modifier)`(key: 0=Other 1=Char 2=Space 3=Enter 4=Backspace 5=Left 6=Right 7=Up 8=Down, ch: key가 1일 때 ASCII 코드), `engine.reset()`, `engine.explain()`(`Explanation`을 같은 방식으로 JS 객체로)이다. 빌드는 `cargo build --target wasm32-unknown-unknown` 후 `wasm-bindgen --target web`이다.
+- 웹: `crates/nullime-wasm`이 wasm-bindgen으로 `Engine`을 JS 클래스로 내보낸다. `Response`는 serde로 JS 객체가 된다. 필드 이름은 Rust 그대로(snake_case)이고, `lang`은 문자열 `"En"`/`"Ko"`/`"Ja"`, `preedit`가 없으면 `null`이다 (`serde_wasm_bindgen::Serializer::json_compatible`). JS 쪽 API는 `new Engine()`, `Engine.withDictionary(bytes)`(`Uint8Array`, 잘못된 파일이면 예외), `engine.dictionaryEntries`(사전 항목 수, 샘플 사전이면 `undefined`), `engine.key(key, ch, shift, modifier)`(key: 0=Other 1=Char 2=Space 3=Enter 4=Backspace 5=Left 6=Right 7=Up 8=Down, ch: key가 1일 때 ASCII 코드), `engine.reset()`, `engine.setContext(text)`(캐럿 앞 텍스트), `engine.explain()`(`Explanation`을 같은 방식으로 JS 객체로)이다. 빌드는 `cargo build --target wasm32-unknown-unknown` 후 `wasm-bindgen --target web`이다.
 - Windows: `platform/windows`가 `nullime-engine`을 Rust 의존성으로 직접 쓴다.
 - macOS(나중, D14): UniFFI로 Swift 바인딩을 만든다.
 

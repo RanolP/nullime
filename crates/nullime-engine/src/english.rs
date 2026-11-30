@@ -33,3 +33,18 @@ pub const SAMPLE_WORDS: &[&str] = &[
     "why", "will", "with", "word", "work", "world", "would", "write", "year", "yes", "you", "your",
     "mm", "cm", "km", "kg", "mg", "ml", "px", "pt", "em", "ms", "kb", "mb", "gb",
 ];
+
+/// Shell commands and their usual arguments (lowercase). The letter trigram
+/// reads most of them as random keys, so their 두벌식 reading wins (`cmd` ->
+/// 층, `rm` -> 그, `dir` -> 약); after English text the scorer lifts them
+/// above it (`Scorer::context_switch_penalty`).
+pub const CLI_WORDS: &[&str] = &[
+    "cmd", "sh", "bash", "zsh", "fish", "ls", "cd", "pwd", "rm", "rmdir", "mkdir", "mv", "cp", "ln",
+    "cat", "less", "grep", "rg", "sed", "awk", "find", "xargs", "head", "tail", "wc", "sort", "uniq",
+    "echo", "env", "export", "chmod", "chown", "sudo", "su", "ssh", "scp", "rsync", "curl", "wget",
+    "tar", "zip", "unzip", "gzip", "ps", "kill", "top", "htop", "df", "du", "man", "vi", "vim",
+    "nvim", "nano", "emacs", "tmux", "git", "gh", "npm", "npx", "pnpm", "yarn", "bun", "node", "deno",
+    "pip", "uv", "brew", "apt", "dnf", "make", "cmake", "cargo", "rustc", "rustup", "gcc", "clang",
+    "go", "docker", "kubectl", "dir", "cls", "del", "exe", "cli", "stdin", "stdout", "stderr",
+    "src", "bin", "dev", "tmp", "usr", "etc", "lib",
+];

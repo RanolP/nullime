@@ -75,6 +75,9 @@ pub struct Engine {
     lattice_from: usize,
     interpreters: Vec<Box<dyn Interpreter>>,
     scorer: Box<dyn Scorer>,
+    /// Language of the text before the cursor (`set_context`); the next
+    /// composition starts its lattice with it.
+    context: Option<Lang>,
 }
 
 impl Default for Engine {
@@ -117,7 +120,18 @@ impl Engine {
             lattice_from: 0,
             interpreters,
             scorer,
+            context: None,
         }
+    }
+
+    /// Tells the engine the text before the cursor, so the first word of the
+    /// next composition leans toward its language: `cmd` reads 층 after
+    /// Korean text and stays `cmd` after English. Only the language of its
+    /// last letter counts. The engine follows its own commits, so call it
+    /// when the cursor moves or the app's text changes; a composition in
+    /// progress keeps the context it started with.
+    pub fn set_context(&mut self, before_cursor: &str) {
+        self.context = text_lang(before_cursor);
     }
 
     pub fn key(&mut self, ev: KeyEvent) -> Response {
@@ -183,9 +197,11 @@ impl Engine {
                 let strokes = &self.strokes[seg.start..seg.end];
                 let scored = decode::candidates(strokes, &self.interpreters, scorer);
                 // The lattice after the last pinned segment starts fresh, so
-                // its first span pays no switch against the pinned one.
+                // its first span pays no switch against the pinned one. The
+                // first segment pays one against the context instead.
                 let prev = (k > 0 && seg.start != self.lattice_from && decode::mid_word(&self.strokes, seg.start))
                     .then(|| self.segs[k - 1].candidates[self.segs[k - 1].selected].lang);
+                let context = if k == 0 { self.lattice.context } else { None };
                 let open = !seg.pinned && seg.end == self.strokes.len();
                 let candidates = seg
                     .candidates
@@ -197,7 +213,11 @@ impl Engine {
                             Some(rank) => scorer.explain(strokes, c, *rank),
                             None => vec![Term { name: "unread", value: *score }],
                         };
-                        let switch = prev.map_or(0.0, |p| scorer.mid_word_switch_penalty(p, strokes, c));
+                        let switch = match (prev, context) {
+                            (Some(p), _) => scorer.mid_word_switch_penalty(p, strokes, c),
+                            (None, Some(ctx)) => scorer.context_switch_penalty(ctx, c),
+                            (None, None) => 0.0,
+                        };
                         let unfinished = if open { scorer.unfinished_bonus(strokes, c) } else { 0.0 };
                         CandidateExplanation {
                             text: c.text.clone(),
@@ -227,7 +247,8 @@ impl Engine {
         if self.segs.last().is_some_and(|s| !s.pinned) {
             self.redecode(false);
         }
-        let commit = self.segments().iter().map(|s| s.text.as_str()).collect();
+        let commit: String = self.segments().iter().map(|s| s.text.as_str()).collect();
+        self.context = text_lang(&commit).or(self.context);
         self.strokes.clear();
         self.segs.clear();
         self.focused = 0;
@@ -242,8 +263,9 @@ impl Engine {
         let keep = self.segs.iter().rposition(|s| s.pinned).map_or(0, |i| i + 1);
         self.segs.truncate(keep);
         let from = self.segs.last().map_or(0, |s| s.end);
-        if from != self.lattice_from {
-            self.lattice = Lattice::default();
+        // A new composition starts its lattice from the context it begins in.
+        if from != self.lattice_from || self.lattice.is_empty() {
+            self.lattice = Lattice::new(if from == 0 { self.context } else { None });
             self.lattice_from = from;
         }
         let tail = &self.strokes[from..];
@@ -287,6 +309,18 @@ impl Engine {
 
 fn keys(strokes: &[Stroke]) -> String {
     strokes.iter().map(|s| if s.shift { s.ch.to_ascii_uppercase() } else { s.ch } as char).collect()
+}
+
+/// Language of the last letter in `text`: Latin letters are English, Hangul
+/// Korean, kana and CJK ideographs Japanese; `None` without any of them.
+fn text_lang(text: &str) -> Option<Lang> {
+    text.chars().rev().find_map(|c| match c {
+        'a'..='z' | 'A'..='Z' => Some(Lang::En),
+        '가'..='힣' => Some(Lang::Ko),
+        _ if crate::hangul::is_lone_jamo(c) => Some(Lang::Ko),
+        '\u{3041}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}' => Some(Lang::Ja),
+        _ => None,
+    })
 }
 
 fn pass() -> Response {
@@ -574,6 +608,37 @@ mod tests {
             let segs: Vec<_> = p.segments.iter().map(|s| (s.text.as_str(), s.lang)).collect();
             assert_eq!(segs, [(en, Lang::En), (ja, Lang::Ja)], "{w}");
         }
+    }
+
+    // Without context every word read the same anywhere: `sudo` became 녀애
+    // after English text and `go` stayed English after Korean.
+    #[test]
+    fn context_leans_first_word_toward_its_language() {
+        let commit = |context: &str, keys: &str| {
+            let mut e = Engine::new();
+            e.set_context(context);
+            type_str(&mut e, keys);
+            press(&mut e, Key::Space).commit
+        };
+        assert_eq!(commit("", "sudo"), "녀애");
+        assert_eq!(commit("Then use ", "sudo"), "sudo");
+        assert_eq!(commit("", "go"), "go");
+        assert_eq!(commit("이제 ", "go"), "해");
+        // Shell commands the letter model reads as random keys.
+        assert_eq!(commit("", "cmd"), "층");
+        assert_eq!(commit("아파트 ", "cmd"), "층");
+        assert_eq!(commit("open ", "cmd"), "cmd");
+        assert_eq!(commit("then ", "rm"), "rm");
+        assert_eq!(commit("then ", "rmfjsep"), "그런데");
+        // The engine's own commit is context for the next word, and `explain`
+        // charges the switch on the first segment.
+        let mut e = Engine::new();
+        type_str(&mut e, "dlwp go");
+        let x = e.explain();
+        let first = &x.segments[0].candidates;
+        assert_eq!((first[0].text.as_str(), first[0].switch), ("해", 0.0));
+        assert!(first.iter().any(|c| c.text == "go" && c.switch > 0.0));
+        assert_eq!(press(&mut e, Key::Space).commit, "해");
     }
 
     // The web testbed shows `explain` as the reason for a reading and exports

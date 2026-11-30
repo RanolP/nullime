@@ -51,6 +51,12 @@ impl Engine {
         to_js(&self.0.key(KeyEvent { key, shift, modifier }))
     }
 
+    /// The text before the caret (`Engine::set_context`).
+    #[wasm_bindgen(js_name = setContext)]
+    pub fn set_context(&mut self, before_cursor: &str) {
+        self.0.set_context(before_cursor);
+    }
+
     pub fn reset(&mut self) -> JsValue {
         to_js(&self.0.reset())
     }

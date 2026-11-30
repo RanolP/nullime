@@ -15,6 +15,13 @@ pub trait Scorer {
     /// May be negative: it can re-score `next` under a model for what follows
     /// a word (a particle) in place of its `score`. `strokes` is `next`'s span.
     fn mid_word_switch_penalty(&self, prev: Lang, strokes: &[Stroke], next: &Candidate) -> f32;
+    /// Subtracted from a composition's first segment when the text before the
+    /// cursor (`Engine::set_context`) is in `context`: how much less likely
+    /// `next` is to follow it. May be negative, for a reading the context
+    /// makes likelier (a shell command after English). The default is 0.
+    fn context_switch_penalty(&self, _context: Lang, _next: &Candidate) -> f32 {
+        0.0
+    }
     /// Added to `score` when the span ends at the last keystroke and that is a
     /// letter, so the word may still go on: how much likelier the candidate
     /// is as the start of a word than as a whole one. Scoring the word being
@@ -99,6 +106,13 @@ const MID_WORD_SWITCH: f32 = 5.0;
 // syllable peels off a weak English word (`http` -> ht|세) or an
 // English-looking prefix off a Korean word (`Ehaqkdrkrgk` -> Eha|방각하).
 const KO_NON_PARTICLE: f32 = 0.001;
+// Charged when a composition's first segment is in another language than the
+// text before the cursor (`Engine::set_context`).
+const CONTEXT_SWITCH: f32 = 3.0;
+// Added to a word of english::CLI_WORDS as the first segment after English
+// text. Must beat the 두벌식 reading less CONTEXT_SWITCH: `cmd` trails 층 by
+// 11.1, so below 8.1 `open cmd` -> open 층.
+const CLI_AFTER_ENGLISH: f32 = 10.0;
 
 impl Default for BaselineScorer {
     fn default() -> Self {
@@ -232,6 +246,14 @@ impl Scorer for BaselineScorer {
             (Lang::En, Lang::Ja) => self.japanese_after_word(strokes, next),
             (Lang::Ko, Lang::Ko) | (Lang::Ja, Lang::Ja) => 0.0,
             _ => MID_WORD_SWITCH,
+        }
+    }
+
+    fn context_switch_penalty(&self, context: Lang, next: &Candidate) -> f32 {
+        match (context, next.lang) {
+            (Lang::En, Lang::En) if english::CLI_WORDS.contains(&next.text.to_ascii_lowercase().as_str()) => -CLI_AFTER_ENGLISH,
+            (c, n) if c == n => 0.0,
+            _ => CONTEXT_SWITCH,
         }
     }
 }
