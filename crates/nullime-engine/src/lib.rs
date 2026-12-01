@@ -32,6 +32,8 @@ pub enum Key {
     Right,
     Up,
     Down,
+    /// Switches the focused segment's language (D26).
+    Tab,
     Other,
 }
 

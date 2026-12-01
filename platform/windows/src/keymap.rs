@@ -4,6 +4,7 @@
 use nullime_engine::{Key, KeyEvent};
 
 const VK_BACK: u16 = 0x08;
+const VK_TAB: u16 = 0x09;
 const VK_RETURN: u16 = 0x0D;
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
@@ -58,6 +59,7 @@ pub fn map_key(vk: u16, shift: bool, ctrl: bool, alt: bool) -> Option<KeyEvent> 
         VK_RIGHT => Key::Right,
         VK_UP => Key::Up,
         VK_DOWN => Key::Down,
+        VK_TAB => Key::Tab,
         _ => match OEM.iter().find(|(code, _)| *code == vk) {
             Some((_, pair)) => Key::Char(pair[shift as usize]),
             None => Key::Other,
@@ -83,7 +85,7 @@ mod tests {
         assert_eq!(map_key(b'C' as u16, false, true, false), ev(Key::Char(b'c'), false, true));
         assert_eq!(map_key(VK_SPACE, false, false, false), ev(Key::Space, false, false));
         assert_eq!(map_key(VK_LEFT, false, false, false), ev(Key::Left, false, false));
-        assert_eq!(map_key(0x09, false, false, false), ev(Key::Other, false, false));
+        assert_eq!(map_key(VK_TAB, false, false, false), ev(Key::Tab, false, false));
         assert_eq!(map_key(VK_SHIFT, true, false, false), None);
     }
 }

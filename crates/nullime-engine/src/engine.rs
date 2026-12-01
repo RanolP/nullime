@@ -201,6 +201,10 @@ impl Engine {
                 self.caret += 1;
                 self.composing_response()
             }
+            Key::Tab => {
+                self.switch_language();
+                self.composing_response()
+            }
             Key::Up | Key::Down => {
                 let focused = self.focused();
                 let seg = &mut self.segs[focused];
@@ -212,6 +216,39 @@ impl Engine {
                 };
                 seg.pinned = true;
                 self.composing_response()
+            }
+        }
+    }
+
+    /// D26: shows the next language's top candidate for the focused segment
+    /// (Ja -> En -> Ko -> Ja from the language now shown), skipping a language
+    /// without a reading. English always exists: the keys as typed. The segment
+    /// is pinned like an Up/Down pick, so the choice holds while the user keeps
+    /// typing (new keys make a new segment); an edit inside its keys unpins it
+    /// and the decoder chooses again.
+    fn switch_language(&mut self) {
+        let focused = self.focused();
+        let typed = keys(&self.strokes[self.segs[focused].start..self.segs[focused].end]);
+        let seg = &mut self.segs[focused];
+        let mut lang = seg.candidates[seg.selected].lang;
+        for _ in 0..3 {
+            lang = match lang {
+                Lang::Ja => Lang::En,
+                Lang::En => Lang::Ko,
+                Lang::Ko => Lang::Ja,
+            };
+            let found = seg.candidates.iter().position(|c| c.lang == lang);
+            let found = match (found, lang) {
+                (None, Lang::En) => {
+                    seg.candidates.push(crate::Candidate { text: typed.clone(), lang, cost: None });
+                    Some(seg.candidates.len() - 1)
+                }
+                (found, _) => found,
+            };
+            if let Some(i) = found {
+                seg.selected = i;
+                seg.pinned = true;
+                return;
             }
         }
     }
@@ -239,11 +276,11 @@ impl Engine {
                     .candidates
                     .iter()
                     .map(|c| {
-                        let (_, score, rank) =
-                            scored.iter().find(|s| s.0.text == c.text).expect("segment candidates come from this span");
-                        let terms = match rank {
-                            Some(rank) => scorer.explain(strokes, c, *rank),
-                            None => vec![Term { name: "unread", value: *score }],
+                        // A Tab-made English reading (D26) may be outside the decoded list.
+                        let (score, terms) = match scored.iter().find(|s| s.0.text == c.text) {
+                            Some((_, score, Some(rank))) => (*score, scorer.explain(strokes, c, *rank)),
+                            Some((_, score, None)) => (*score, vec![Term { name: "unread", value: *score }]),
+                            None => (0.0, vec![Term { name: "forced", value: 0.0 }]),
                         };
                         let switch = match (prev, context) {
                             (Some(p), _) if decode::identifier_boundary(&self.strokes, seg.start) => {
@@ -264,7 +301,7 @@ impl Engine {
                         CandidateExplanation {
                             text: c.text.clone(),
                             lang: c.lang,
-                            score: *score,
+                            score,
                             terms,
                             switch,
                             unfinished,
@@ -588,6 +625,46 @@ mod tests {
         assert_eq!(seg.text, seg.candidates[1].text);
         let r = press(&mut e, Key::Up);
         assert_eq!(r.preedit.unwrap().segments[0].selected, 0);
+    }
+
+    // Catches D26 regressions: Tab must cycle the focused segment Ja -> En -> Ko
+    // -> Ja and Space must commit the text shown after Tab (D23).
+    #[test]
+    fn tab_cycles_focused_segment_language_and_space_commits_shown_text() {
+        let mut e = Engine::new();
+        let shown = |r: &Response| {
+            let s = &r.preedit.as_ref().unwrap().segments;
+            (s[0].text.clone(), s[0].lang)
+        };
+        let r = type_str(&mut e, "tanka");
+        let start = shown(&r);
+        let next = |l: Lang| match l {
+            Lang::Ja => Lang::En,
+            Lang::En => Lang::Ko,
+            Lang::Ko => Lang::Ja,
+        };
+        let mut seen = vec![start.clone()];
+        for _ in 0..3 {
+            let r = press(&mut e, Key::Tab);
+            let cur = shown(&r);
+            seen.push(cur);
+        }
+        // Three Tabs come back to where they started, visiting every language.
+        assert_eq!(seen[3], start);
+        let langs: Vec<_> = seen.iter().map(|s| s.1).collect();
+        assert!(langs.contains(&Lang::Ja) && langs.contains(&Lang::En) && langs.contains(&Lang::Ko), "{seen:?}");
+        // Cycle order Ja -> En -> Ko -> Ja, English is the typed keys.
+        for w in seen.windows(2) {
+            assert_eq!(w[1].1, next(w[0].1), "{seen:?}");
+        }
+        let en = seen.iter().find(|s| s.1 == Lang::En).unwrap();
+        assert_eq!(en.0, "tanka");
+        let r = press(&mut e, Key::Tab);
+        let shown_now = shown(&r);
+        let r = press(&mut e, Key::Space);
+        assert_eq!(r.commit, shown_now.0);
+        // Idle Tab belongs to the app.
+        assert!(!press(&mut e, Key::Tab).handled);
     }
 
     fn strokes_of(e: &Engine) -> String {

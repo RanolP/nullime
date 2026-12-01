@@ -133,6 +133,11 @@ const EN_WORD_BONUS: f32 = 3.0;
 /// for a rare syllable (`가챠가`, `챠가`), so English won the keys of 가챠가.
 const EN_UNKNOWN_MIN_LETTERS: usize = 3;
 const EN_UNKNOWN_WORD: f32 = 6.0;
+/// Only words up to this long pay it: a 4-letter run like `cirk` or `coth` is
+/// as often a Korean word typed on the English layout, while a plausible
+/// unknown word of 5+ letters (`spawn`, `claude`, `width`) is almost always
+/// English, and its Korean reading (넴주, 치명ㄷ) is a rare-syllable accident.
+const EN_UNKNOWN_MAX_LETTERS: usize = 4;
 /// JavaScript projects named `<stem>js` (`nextjs`, `vuejs`). The letter
 /// trigram charges the `js` tail 7.9 (`next` -0.72, `nextjs` -8.58 against
 /// random keys), enough for `nex|선` (-9.23, with the 선 non-particle charge
@@ -242,6 +247,7 @@ impl BaselineScorer {
     /// A lowercase word of `EN_UNKNOWN_MIN_LETTERS`+ letters in no word list.
     fn unknown_word(&self, w: &str) -> bool {
         w.len() >= EN_UNKNOWN_MIN_LETTERS
+            && w.len() <= EN_UNKNOWN_MAX_LETTERS
             && w.bytes().all(|c| c.is_ascii_lowercase())
             && js_stem(w).is_none()
             && !self.en_words.contains(w)
@@ -562,4 +568,3 @@ impl Scorer for BaselineScorer {
         }
     }
 }
-

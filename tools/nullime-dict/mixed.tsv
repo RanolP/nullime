@@ -155,6 +155,8 @@ flask	flask
 apache	apache
 gitlab	gitlab
 figma	figma
+spawn	spawn
+claude	claude
 ## alnum-jamo
 v4	v4
 s3	s3

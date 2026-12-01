@@ -51,6 +51,7 @@ pub enum FfiKey {
     Right,
     Up,
     Down,
+    Tab,
     Other,
 }
 
@@ -113,6 +114,7 @@ impl From<FfiKey> for Key {
             FfiKey::Right => Key::Right,
             FfiKey::Up => Key::Up,
             FfiKey::Down => Key::Down,
+            FfiKey::Tab => Key::Tab,
             FfiKey::Other => Key::Other,
         }
     }
@@ -129,6 +131,7 @@ impl From<Key> for FfiKey {
             Key::Right => FfiKey::Right,
             Key::Up => FfiKey::Up,
             Key::Down => FfiKey::Down,
+            Key::Tab => FfiKey::Tab,
             Key::Other => FfiKey::Other,
         }
     }
@@ -225,6 +228,7 @@ impl NullEngine {
 
 // macOS virtual key codes (HIToolbox Events.h, kVK_*).
 const KVK_RETURN: u16 = 0x24;
+const KVK_TAB: u16 = 0x30;
 const KVK_SPACE: u16 = 0x31;
 const KVK_DELETE: u16 = 0x33;
 const KVK_KEYPAD_ENTER: u16 = 0x4C;
@@ -269,6 +273,7 @@ fn map_key(code: u16, shift: bool, control: bool, option: bool, command: bool) -
         KVK_RIGHT => Key::Right,
         KVK_DOWN => Key::Down,
         KVK_UP => Key::Up,
+        KVK_TAB => Key::Tab,
         _ => match ANSI.iter().find(|(c, _)| *c == code) {
             Some((_, pair)) => {
                 // Letters stay lowercase; Shift travels in the flag.
@@ -299,7 +304,7 @@ mod tests {
         assert_eq!(map_key(KVK_SPACE, false, false, false, false), ev(Key::Space, false, false));
         assert_eq!(map_key(KVK_LEFT, false, false, false, false), ev(Key::Left, false, false));
         assert_eq!(map_key(KVK_KEYPAD_ENTER, false, false, false, false), ev(Key::Enter, false, false));
-        assert_eq!(map_key(0x30, false, false, false, false), ev(Key::Other, false, false)); // Tab
+        assert_eq!(map_key(KVK_TAB, false, false, false, false), ev(Key::Tab, false, false));
         assert_eq!(map_key(0x38, true, false, false, false), None); // Shift
     }
 }

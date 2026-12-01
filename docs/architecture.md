@@ -23,7 +23,7 @@ macOS 입력기(InputMethodKit)는 UniFFI 바인딩으로 엔진을 쓴다 (D21)
 플랫폼은 물리 키를 US QWERTY 기준 문자로 바꿔서 엔진에 넘긴다. OS 자판 배열과 무관하게 같은 키는 같은 값이 된다.
 
 ```rust
-pub enum Key { Char(u8), Space, Enter, Backspace, Left, Right, Up, Down, Other }
+pub enum Key { Char(u8), Space, Enter, Backspace, Left, Right, Up, Down, Tab, Other }
 pub struct KeyEvent { pub key: Key, pub shift: bool, pub modifier: bool /* Ctrl/Alt/Cmd */ }
 ```
 
@@ -65,6 +65,7 @@ serde로 내보낼 때 `cost`가 `None`이면 필드를 생략한다.
 - `Backspace`: 조합 중이면 마지막 키 입력을 취소한다 (D9). 비면 조합을 끝낸다. 조합 중이 아니면 `handled = false` (D10).
 - `Left`/`Right`: 조합 중이면 `focused` 이동 (D8). 아니면 `handled = false`. 캐럿이 맨 끝일 때의 `Right`는 조합을 끝낸다(아래).
 - `Up`/`Down`: 조합 중이면 포커스된 칸의 `selected` 이동 (D8). 아니면 `handled = false`.
+- `Tab` (D26): 조합 중이면 포커스된 칸의 언어를 일본어 → 영어 → 한국어 → 일본어 순으로 바꾸고 그 언어의 1순위 후보를 `selected`로 한다. 읽기가 없는 언어는 건너뛴다. 영어는 후보에 없으면 친 키 그대로를 후보로 덧붙인다. 칸은 Up/Down처럼 고정되어, 이어서 치는 키는 새 칸이 되고 고른 언어가 유지된다. 그 칸의 키 사이에 키를 넣거나 지우면 고정이 풀려 디코더가 다시 고른다. Space/Enter 확정은 보이는 텍스트 그대로다 (D23). 조합 중이 아니면 `handled = false`.
 - `Other` 또는 `modifier = true`: 조합 중이면 확정 텍스트를 내고 `handled = false`.
 
 구현에서 정한 세부 (엔진 구현 시 추가):
@@ -170,6 +171,7 @@ cargo run --release -p nullime-dict -- bench --asset nullime-ja.dict
 - `build`는 쓴 파일을 다시 `JaAsset`으로 읽어 모든 연접 비용과 모든 항목을 확인한다. `--max-cost n`은 Mozc 비용이 n보다 큰(드문) 단어를 뺀다. 웹 데모의 작은 사전(`nullime-ja.small.dict`)은 `--max-cost 6000`이다.
 - `eval`은 엔진의 `convert`를 직접 불러 1순위가 정답인지 센다 (D19). AJIMEE-Bench 파일은 저장소에 없고 경로로 받는다. AJIMEE의 `context_text`는 쓰지 않는다.
 - `--mixed`는 언어 판정을 잰다. `tools/nullime-dict/mixed.tsv`의 줄마다 새 `Engine`에 키를 치고(공백은 스페이스 키라 확정한다), 앱에 남는 텍스트가 허용 답 중 하나인지 센다. 열은 `키 입력열\t답[\t다른 답…]`이고, `## 이름` 줄이 묶음을 시작한다. 묶음별·전체 정확도와 틀린 줄의 확정 텍스트, 확정 직전 조합 창의 칸(`[text Lang]`)을 낸다. 위 두 평가셋과 달리 저장소에 있다.
+- 상시 회귀 게이트: `tools/nullime-dict/en_regress.tsv`(`## en-common`, 개발자가 치는 흔한 영어 단어 401개가 영어로 남아야 함)와 `tools/nullime-dict/ko_regress.tsv`(`## ko-common`, 흔한 한국어 단어 307개의 두벌식 키가 한국어로 남아야 함)는 `mixed.tsv`와 같은 꼴이다. 커밋 전에 셋을 모두 돌린다: `for f in mixed en_regress ko_regress; do cargo run --release -q -p nullime-dict -- eval --asset nullime-ja.dict --mixed tools/nullime-dict/$f.tsv; done`. 알려진 틀림: en_regress의 `rustfmt`(`rust릇`), `tmux`(`스ux`), `monorepo`(`者レポ`), ko_regress의 `cor`(→ 책이어야 하나 `cor`: 영어 `core`의 접두사 보너스 8.12가 한국어 `책` 1.11을 앞선다). 알 수 없는 영어 단어는 4글자 이하일 때만 `EN_UNKNOWN_WORD`(6)를 문다(`EN_UNKNOWN_MAX_LETTERS`): `cirk`·`coth`는 한국어 오타일 때가 많고, `spawn`·`claude`·`width`는 거의 영어다.
 - 사용자가 직접 빌드한 같은 형식의 파일도 그대로 꽂힌다 (D17). 로더는 Mozc 전용 가정을 하지 않는다.
 
 형식 (버전 1, 모든 정수는 little-endian):

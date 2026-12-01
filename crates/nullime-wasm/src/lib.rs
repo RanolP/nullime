@@ -31,7 +31,7 @@ impl Engine {
         self.1
     }
 
-    /// `key`: 0=Other 1=Char 2=Space 3=Enter 4=Backspace 5=Left 6=Right 7=Up 8=Down.
+    /// `key`: 0=Other 1=Char 2=Space 3=Enter 4=Backspace 5=Left 6=Right 7=Up 8=Down 9=Tab.
     /// `ch`: the printable ASCII byte when `key == 1`, otherwise ignored.
     pub fn key(&mut self, key: u32, ch: u32, shift: bool, modifier: bool) -> JsValue {
         let key = match key {
@@ -46,6 +46,7 @@ impl Engine {
             6 => Key::Right,
             7 => Key::Up,
             8 => Key::Down,
+            9 => Key::Tab,
             _ => Key::Other,
         };
         to_js(&self.0.key(KeyEvent { key, shift, modifier }))
