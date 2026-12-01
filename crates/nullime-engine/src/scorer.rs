@@ -15,12 +15,25 @@ pub trait Scorer {
     /// May be negative: it can re-score `next` under a model for what follows
     /// a word (a particle) in place of its `score`. `strokes` is `next`'s span.
     fn mid_word_switch_penalty(&self, prev: Lang, strokes: &[Stroke], next: &Candidate) -> f32;
+    /// `mid_word_switch_penalty` for a boundary the decoder knows the whole
+    /// typed run for: `run` holds the letters and digits before `strokes`
+    /// (the run's start up to `next`). Defaults to ignoring it.
+    fn mid_word_switch_after(&self, prev: Lang, run: &[Stroke], strokes: &[Stroke], next: &Candidate) -> f32 {
+        let _ = run;
+        self.mid_word_switch_penalty(prev, strokes, next)
+    }
     /// Subtracted from a composition's first segment when the text before the
     /// cursor (`Engine::set_context`) is in `context`: how much less likely
     /// `next` is to follow it. May be negative, for a reading the context
     /// makes likelier (a shell command after English). The default is 0.
     fn context_switch_penalty(&self, _context: Lang, _next: &Candidate) -> f32 {
         0.0
+    }
+    /// `context_switch_penalty` for a first span whose keys are known (`span`).
+    /// Defaults to ignoring them.
+    fn context_switch_after(&self, context: Lang, span: &[Stroke], next: &Candidate) -> f32 {
+        let _ = span;
+        self.context_switch_penalty(context, next)
     }
     /// Subtracted from a composition's first segment when the text before the
     /// cursor ends in ASCII punctuation, which attaches the word to a symbol
@@ -73,6 +86,8 @@ type Terms = [(&'static str, f32); TERMS];
 /// because the Japanese interpreter emits nothing for it.
 pub struct BaselineScorer {
     en_words: HashSet<&'static str>,
+    /// english::KNOWN_WORDS: what an English reading may be before a particle.
+    en_known: HashSet<&'static str>,
 }
 
 /// ln 26: what a letter costs if keys were random. Adding it per letter turns
@@ -143,6 +158,11 @@ const SEGMENT_PENALTY: f32 = 1.5;
 // word into pieces that each score well alone: `Signing` -> 냐후|in|g,
 // `sushi` -> s|us|hi, `Testing` -> Test|in|g.
 const MID_WORD_SWITCH: f32 = 5.0;
+// An English run shorter than this many keys keeps the cheap particle switch
+// without being a known word: a lone letter is no evidence either way, and the
+// engine starts a new composition after digits, so `30mWma` (30m쯤) reaches the
+// scorer as `m`. Longer runs must pass `BaselineScorer::believable_english`.
+const EN_BELIEVABLE_MIN_KEYS: usize = 2;
 // Korean after English inside one run of letters is read as a particle
 // (Kotlin|를), so it is scored as a mixture: this share of such spans is any
 // Korean text, the rest is a 조사 (lm::ko_particle). Without it a common
@@ -185,11 +205,24 @@ const MID_WORD_CAPITAL: f32 = 8.0;
 
 impl Default for BaselineScorer {
     fn default() -> Self {
-        BaselineScorer { en_words: english::SAMPLE_WORDS.iter().copied().collect() }
+        BaselineScorer {
+            en_words: english::SAMPLE_WORDS.iter().copied().collect(),
+            en_known: english::known_words().collect(),
+        }
     }
 }
 
 impl BaselineScorer {
+    /// True when `run` (typed letters and digits) can be an English word or
+    /// name: it has a shifted key or a digit (an acronym, a name, an
+    /// identifier, `30m`), or it is a known word. Anything else (`doch`) is
+    /// as likely the start of a Korean word (애초에).
+    fn believable_english(&self, run: &[Stroke]) -> bool {
+        run.len() < EN_BELIEVABLE_MIN_KEYS
+            || run.iter().any(|s| s.shift || s.ch.is_ascii_digit())
+            || self.en_known.contains(String::from_utf8_lossy(&run.iter().map(|s| s.ch).collect::<Vec<u8>>()).as_ref())
+    }
+
     fn english(&self, text: &str) -> Terms {
         // Digits and punctuation are literal in every language, so they
         // score 0 and only letter runs decide.
@@ -198,7 +231,8 @@ impl BaselineScorer {
         for w in text.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()) {
             logp += lm::en_word(js_stem(w).unwrap_or(w));
             keys += RANDOM_KEY * w.len() as f32;
-            if self.en_words.contains(w.to_ascii_lowercase().as_str()) {
+            let lower = w.to_ascii_lowercase();
+            if self.en_words.contains(lower.as_str()) || english::DEV_WORDS.contains(&lower.as_str()) {
                 bonus += EN_WORD_BONUS;
             }
         }
@@ -424,8 +458,34 @@ impl Scorer for BaselineScorer {
         JAMO_DIGIT
     }
 
-    fn identifier_switch_penalty(&self, _prev: Lang, _strokes: &[Stroke], _next: &Candidate) -> f32 {
-        IDENTIFIER_NON_ENGLISH
+    fn identifier_switch_penalty(&self, prev: Lang, strokes: &[Stroke], next: &Candidate) -> f32 {
+        // English, a digit run, then a particle (`v4|로`) is the same switch as
+        // `Rust|를`: only a non-particle reading of the cut (`slf|4ㅓ`) pays.
+        let particle = match next.lang {
+            Lang::Ko => {
+                let word = next.text.trim_end_matches(|c: char| c.is_ascii());
+                lm::ko_particle(word).is_some()
+            }
+            Lang::Ja => JA_PARTICLES.contains(&next.text.as_str()),
+            Lang::En => false,
+        };
+        if prev == Lang::En && particle {
+            self.mid_word_switch_penalty(prev, strokes, next)
+        } else {
+            IDENTIFIER_NON_ENGLISH
+        }
+    }
+
+    fn mid_word_switch_after(&self, prev: Lang, run: &[Stroke], strokes: &[Stroke], next: &Candidate) -> f32 {
+        let base = self.mid_word_switch_penalty(prev, strokes, next);
+        // The particle discount (base < 0) is for a particle after a real word.
+        // After letters that are no English word the same keys are as likely
+        // the start of a Korean word, so the switch costs what any other does.
+        if prev == Lang::En && next.lang == Lang::Ko && base < 0.0 && !self.believable_english(run) {
+            MID_WORD_SWITCH
+        } else {
+            base
+        }
     }
 
     fn mid_word_switch_penalty(&self, prev: Lang, strokes: &[Stroke], next: &Candidate) -> f32 {
@@ -445,6 +505,16 @@ impl Scorer for BaselineScorer {
             0.0
         } else {
             SYMBOL_SWITCH
+        }
+    }
+
+    fn context_switch_after(&self, context: Lang, span: &[Stroke], next: &Candidate) -> f32 {
+        // English context leans toward English only for keys that can be an
+        // English word; `zhem` is no word, so it stays free to be 코드.
+        if context == Lang::En && next.lang == Lang::Ko && !self.believable_english(span) {
+            0.0
+        } else {
+            self.context_switch_penalty(context, next)
         }
     }
 

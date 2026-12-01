@@ -24,14 +24,15 @@ reading-bigram statistics.
 ===============================================================================
 Tatoeba (https://tatoeba.org)
 
-ko_bigram.bin and en_trigram.bin are derived from Tatoeba's Korean and
+ko_bigram.bin, en_trigram.bin and en_words.txt (its common-word part: the
+10000 most frequent words of the English sentences) are derived from Tatoeba's Korean and
 English sentence exports
 (https://downloads.tatoeba.org/exports/per_language/kor/kor_sentences.tsv.bz2,
 https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2).
 Sentences by Tatoeba (https://tatoeba.org) contributors, licensed under
 Creative Commons Attribution 2.0 France (CC BY 2.0 FR,
-https://creativecommons.org/licenses/by/2.0/fr/). The tables are a
-modified (statistically derived) form of that work.
+https://creativecommons.org/licenses/by/2.0/fr/). The tables and the
+word list are a modified (statistically derived) form of that work.
 
 ===============================================================================
 국립국어원 「현대 국어 사용 빈도 조사」 결과 파일 (2002)

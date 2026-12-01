@@ -79,6 +79,12 @@ dlwp :q	이제 :q
 dlwp go	이제 해
 lets go	lets go
 use sudo	use sudo
+the zhem	the 코드
+source zhem	source 코드
+this is zhem	this is 코드
+vs zhem	vs 코드
+run npm	run npm
+git push	git push
 rmfotj tk	그래서 사
 dkvkxm 3cmd	아파트 3층
 dkvkxm cmd	아파트 층
@@ -156,6 +162,14 @@ ec2	ec2
 5g	5g
 3cmd	3층
 0.1mmwjdeh	0.1mm정도
+## alnum-particle
+# A 조사 after a letter+digit token reads like one after a word (Rustfmf -> Rust를).
+v4fh	v4로
+ec2fh	ec2로
+s3dp	s3에
+v4rk	v4가
+k8sfmf	k8s를
+slf4jfmf	slf4j를
 ## shift-ko
 # Every prefix of a word typed with a shifted qwertop key stays Korean, so the
 # preview never flips to English mid-word (얘기야 flickered to dO, dOr).
@@ -182,3 +196,30 @@ iOS	iOS
 GitHub	GitHub
 JavaScript	JavaScript
 getElementById	getElementById
+## ko-join
+# A trailing consonant joins the syllable before it; two Korean spans read like the joined keys (was 로ㅇ).
+fhd	롱
+rkdfhd	강롱
+gksfhd	한롱
+dlfhd	이롱
+fhdfhd	롱롱
+qjfhd	버롱
+
+## ko-vs-en-particle
+dochdp	애초에
+ehtjrhksdp	도서관에
+chrhksms	초과는
+ehckrdmf	도착을
+throsms	소개는
+sodurdms	내역은
+Rustfmf	Rust를
+gitdp	git에
+apidp	api에
+jsondp	json에
+nodedms	node은
+jsdp	js에
+30mWma	30m쯤
+## dev-acronym-and-digit-tail
+v4fhd	v4롱
+xmldp	xml에
+gpt	gpt

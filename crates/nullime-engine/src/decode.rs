@@ -105,7 +105,7 @@ pub struct Context {
 
 impl Context {
     /// What a composition's first span `next` pays for starting here.
-    pub fn switch(self, scorer: &dyn Scorer, next: &Candidate) -> f32 {
+    pub fn switch(self, scorer: &dyn Scorer, span: &[Stroke], next: &Candidate) -> f32 {
         let digit = if self.digit && next.lang == Lang::Ko && next.text.chars().next().is_some_and(|c| ('\u{3131}'..='\u{3163}').contains(&c)) {
             scorer.jamo_digit_penalty()
         } else {
@@ -115,7 +115,7 @@ impl Context {
             + if self.symbol {
                 scorer.symbol_switch_penalty(next)
             } else {
-                self.lang.map_or(0.0, |c| scorer.context_switch_penalty(c, next))
+                self.lang.map_or(0.0, |c| scorer.context_switch_after(c, span, next))
             }
     }
 }
@@ -145,6 +145,22 @@ pub fn mid_word(strokes: &[Stroke], at: usize) -> bool {
     }
     let (a, b) = (strokes[at - 1].ch, strokes[at].ch);
     (a.is_ascii_lowercase() && b.is_ascii_lowercase()) || identifier_boundary(strokes, at)
+}
+
+/// Start of the run of letters and digits that ends just before `at`.
+pub fn run_start(strokes: &[Stroke], at: usize) -> usize {
+    strokes[..at].iter().rposition(|s| !s.ch.is_ascii_alphanumeric()).map_or(0, |i| i + 1)
+}
+
+/// True when two Korean spans `strokes[a..b]`, `strokes[b..c]` may sit side by
+/// side: the cut falls on a syllable boundary of the joined keys, so composing
+/// the whole gives the same text as composing the halves (`롱` is not
+/// `로` + `ㅇ`; the 받침 joins the syllable before it).
+pub fn ko_join(strokes: &[Stroke], a: usize, b: usize, c: usize) -> bool {
+    use crate::hangul::compose;
+    let mut left = compose(&strokes[a..b]);
+    left.push_str(&compose(&strokes[b..c]));
+    left == compose(&strokes[a..c])
 }
 
 /// True when the boundary at `at` cuts an identifier with a digit inside, or
@@ -259,11 +275,17 @@ impl Lattice {
                     let unfinished = scorer.unfinished_bonus(span, cand);
                     let digit = if cand.lang == Lang::Ko && jamo_digit(strokes, start, end, &cand.text) { scorer.jamo_digit_penalty() } else { 0.0 };
                     for prev in &self.nodes[start] {
+                        // A lone key cannot be English right after Korean it could
+                        // have completed (`v4로|d` for `v4롱`): Korean text was typed.
+                        let tail = cand.lang == Lang::En && mid && end - start == 1 && !strokes[start].shift;
+                        if prev.lang == Some(Lang::Ko) && (cand.lang == Lang::Ko || tail) && !ko_join(strokes, prev.start, start, end) {
+                            continue;
+                        }
                         let switch = match prev.lang {
                             Some(p) if ident => scorer.identifier_switch_penalty(p, span, cand),
-                            Some(p) if mid => scorer.mid_word_switch_penalty(p, span, cand),
+                            Some(p) if mid => scorer.mid_word_switch_after(p, &strokes[run_start(strokes, start)..start], span, cand),
                             Some(_) => 0.0,
-                            None => self.context.switch(scorer, cand),
+                            None => self.context.switch(scorer, span, cand),
                         };
                         let total = prev.best + score - scorer.segment_penalty() - switch - digit;
                         let beats = |best: &[Node], total: f32| {

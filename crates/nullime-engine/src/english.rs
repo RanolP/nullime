@@ -34,6 +34,25 @@ pub const SAMPLE_WORDS: &[&str] = &[
     "mm", "cm", "km", "kg", "mg", "ml", "px", "pt", "em", "ms", "kb", "mb", "gb",
 ];
 
+/// Every word an English reading may be before a Korean particle without
+/// paying the full switch (`BaselineScorer::believable_english`): common
+/// English words, SAMPLE_WORDS, CLI_WORDS and developer terms, lowercase, one
+/// per line. Tatoeba English sentences give the common words (NOTICE).
+pub fn known_words() -> impl Iterator<Item = &'static str> {
+    include_str!("../data/en_words.txt").lines().filter(|w| !w.is_empty())
+}
+
+/// Developer acronyms and terms that earn the English word bonus
+/// (`scorer::EN_WORD_BONUS`) although the letter trigram reads them as random
+/// keys, so their 두벌식 reading wins (`gpt` -> 헷, `xml` -> 틔). Kept closed:
+/// the bonus for all of `known_words` also flips `anime` and `TTS`.
+pub const DEV_WORDS: &[&str] = &[
+    "api", "cpu", "gpu", "gpt", "llm", "xml", "json", "yaml", "toml", "html", "css", "sql", "http", "https",
+    "url", "uri", "ssh", "ssl", "tls", "tcp", "udp", "dns", "ide", "sdk", "cli", "gui", "ui", "ux", "ai",
+    "ml", "os", "ram", "ssd", "usb", "pdf", "csv", "svg", "png", "jpg", "gif", "regex", "oauth", "jwt",
+    "rest", "grpc", "wasm", "npm", "pr", "ci", "cd",
+];
+
 /// Shell commands and their usual arguments (lowercase). The letter trigram
 /// reads most of them as random keys, so their 두벌식 reading wins (`cmd` ->
 /// 층, `rm` -> 그, `dir` -> 약); after English text the scorer lifts them

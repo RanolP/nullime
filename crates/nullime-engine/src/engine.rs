@@ -249,8 +249,10 @@ impl Engine {
                             (Some(p), _) if decode::identifier_boundary(&self.strokes, seg.start) => {
                                 scorer.identifier_switch_penalty(p, strokes, c)
                             }
-                            (Some(p), _) => scorer.mid_word_switch_penalty(p, strokes, c),
-                            (None, Some(ctx)) => ctx.switch(scorer, c),
+                            (Some(p), _) => {
+                                scorer.mid_word_switch_after(p, &self.strokes[decode::run_start(&self.strokes, seg.start)..seg.start], strokes, c)
+                            }
+                            (None, Some(ctx)) => ctx.switch(scorer, strokes, c),
                             (None, None) => 0.0,
                         };
                         let switch = if c.lang == Lang::Ko && decode::jamo_digit(&self.strokes, seg.start, seg.end, &c.text) {
@@ -937,6 +939,24 @@ mod tests {
         assert_eq!(preedit_text(&type_str(&mut e, "wq")), "ㅈㅂ");
     }
 
+    // User typed 코드 (`zhem`) after English text and got `zhem`: the context
+    // lean toward English charged the Korean reading 3.0, so English won by 1.14.
+    // Keys that are no believable English word (`zhem`) skip the lean; known
+    // words (`sudo`, `npm`) keep it.
+    #[test]
+    fn english_context_keeps_unbelievable_english_korean() {
+        for before in ["the ", "source ", "vs ", "this is "] {
+            let mut e = Engine::new();
+            e.set_context(before);
+            assert_eq!(preedit_text(&type_str(&mut e, "zhem")), "코드", "{before:?}");
+        }
+        for (before, keys) in [("use ", "sudo"), ("run ", "npm")] {
+            let mut e = Engine::new();
+            e.set_context(before);
+            assert_eq!(preedit_text(&type_str(&mut e, keys)), keys, "{before:?}");
+        }
+    }
+
     // User typed `slf4j` and got 닐4ㅓ: the letters around the digit split from
     // it and `slf` read as Korean, then the commit re-read `j` as ㅓ. A digit
     // run with a letter on each side is one identifier (`3cmd` stays 3층, see mixed.tsv).
@@ -946,6 +966,28 @@ mod tests {
             let mut e = Engine::new();
             assert_eq!(preedit_text(&type_str(&mut e, w)), w, "shown {w}");
             assert_eq!(press(&mut e, Key::Space).commit, w, "committed {w}");
+        }
+    }
+
+    // User typed `v4로` (v4fh) and got `v4fh`: the cut after the digit paid the
+    // identifier charge even for a particle. A 조사 after a letter+digit token is
+    // the same switch as after a word (`Rust를`); `slf4j` still stays English.
+    #[test]
+    fn particle_after_identifier_with_digit() {
+        for (keys, shown) in [("v4fh", "v4로"), ("ec2fh", "ec2로"), ("s3dp", "s3에"), ("v4rk", "v4가"), ("k8sfmf", "k8s를"), ("slf4jfmf", "slf4j를"), ("slf4j", "slf4j"), ("k8s", "k8s")] {
+            let mut e = Engine::new();
+            assert_eq!(preedit_text(&type_str(&mut e, keys)), shown, "shown {keys}");
+        }
+    }
+
+    // User typed `애초에` (dochdp) and got `doch에`: an unknown English-looking run
+    // is no word, so the particle after it is not cheap. Known words (git, api)
+    // and Shift/digit runs keep `X에`.
+    #[test]
+    fn korean_noun_beats_unknown_english_before_particle() {
+        for (keys, shown) in [("dochdp", "애초에"), ("chrhksms", "초과는"), ("gitdp", "git에"), ("apidp", "api에"), ("jsondp", "json에"), ("Rustfmf", "Rust를")] {
+            let mut e = Engine::new();
+            assert_eq!(preedit_text(&type_str(&mut e, keys)), shown, "shown {keys}");
         }
     }
 
@@ -1024,5 +1066,18 @@ mod tests {
         let x = e.explain();
         assert!(x.segments[1].candidates[0].switch < 0.0);
         assert_eq!(x.segments[0].candidates[0].switch, 0.0);
+    }
+
+    // Catches the user typing 롱 (fhd) and seeing 로ㅇ: two Korean spans must
+    // read like the joined keys, so the 받침 joins the syllable before it.
+    #[test]
+    fn ko_spans_join_final_consonant() {
+        for (keys, want) in [("fhd", "롱"), ("rkd", "강"), ("gksfhd", "한롱"), ("fhdfhd", "롱롱"), ("dlfhd", "이롱")] {
+            let r = type_str(&mut Engine::new(), keys);
+            assert_eq!(preedit_text(&r), want, "{keys}");
+            let p = r.preedit.unwrap();
+            assert_eq!(p.segments.len(), 1, "{keys}");
+            assert_eq!(crate::hangul::compose(&crate::hangul::strokes(keys)), want);
+        }
     }
 }
