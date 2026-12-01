@@ -58,7 +58,7 @@ pub struct Term {
 }
 
 /// Every score `BaselineScorer` gives is the sum of at most this many terms,
-/// besides the identifier term.
+/// besides the identifier and case terms.
 const TERMS: usize = 4;
 type Terms = [(&'static str, f32); TERMS];
 
@@ -145,6 +145,13 @@ const CLI_AFTER_ENGLISH: f32 = 10.0;
 // an identifier, which no syllable model reads. `3cmd` and `0.1mm` have no
 // letter before the digit, so they are untouched.
 const IDENTIFIER_NON_ENGLISH: f32 = 8.0;
+// Charged to a Korean or Japanese span that covers a letter typed with Shift
+// on a key whose shifted 두벌식 jamo is the same as unshifted (every letter but
+// q w e r t o p): a Korean writer has no reason to hold Shift there, so it
+// marks an acronym or a name (`SNS` is not 눈). Japanese romaji is not typed
+// with Shift either. `SNS` flips to English at 4.5 and `SNSdp` (SNS에) at 5;
+// 8 leaves a margin of 3, and nothing in mixed.tsv breaks up to 14.
+const SHIFT_NON_KOREAN: f32 = 8.0;
 
 impl Default for BaselineScorer {
     fn default() -> Self {
@@ -198,10 +205,12 @@ impl BaselineScorer {
         ]
     }
 
-    fn terms(&self, strokes: &[Stroke], candidate: &Candidate, rank: usize) -> [(&'static str, f32); TERMS + 1] {
+    fn terms(&self, strokes: &[Stroke], candidate: &Candidate, rank: usize) -> [(&'static str, f32); TERMS + 2] {
         let [a, b, c, d] = self.base_terms(strokes, candidate, rank);
-        let ident = if candidate.lang != Lang::En && decode::identifier_inside(strokes) { -IDENTIFIER_NON_ENGLISH } else { 0.0 };
-        [a, b, c, d, ("identifier", ident)]
+        let non_en = candidate.lang != Lang::En;
+        let ident = if non_en && decode::identifier_inside(strokes) { -IDENTIFIER_NON_ENGLISH } else { 0.0 };
+        let case = if non_en && strokes.iter().any(|s| s.shift && has_no_shifted_jamo(s.ch)) { -SHIFT_NON_KOREAN } else { 0.0 };
+        [a, b, c, d, ("identifier", ident), ("case", case)]
     }
 
     fn base_terms(&self, strokes: &[Stroke], candidate: &Candidate, rank: usize) -> Terms {
@@ -234,6 +243,11 @@ impl BaselineScorer {
 fn js_stem(word: &str) -> Option<&str> {
     let stem = &word[..word.len().checked_sub(2)?];
     (word[stem.len()..].eq_ignore_ascii_case("js") && JS_STEMS.contains(&stem.to_ascii_lowercase().as_str())).then_some(stem)
+}
+
+/// A letter key whose 두벌식 Shift jamo is its plain jamo (all but q w e r t o p).
+fn has_no_shifted_jamo(ch: u8) -> bool {
+    ch.is_ascii_lowercase() && !matches!(ch, b'q' | b'w' | b'e' | b'r' | b't' | b'o' | b'p')
 }
 
 fn letters(strokes: &[Stroke]) -> f32 {

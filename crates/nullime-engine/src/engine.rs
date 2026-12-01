@@ -928,6 +928,17 @@ mod tests {
         }
     }
 
+    // User typed `SNS` and got 눈: Shift on s and n types the same jamo as without
+    // it, so a Shifted letter outside q w e r t o p marks a non-Korean word.
+    // Shifted q w e r t o p are real jamo (ㅃ ㅉ ㄸ ㄲ ㅆ) and stay Korean.
+    #[test]
+    fn shifted_letters_without_shift_jamo_are_not_korean() {
+        for (keys, shown) in [("SNS", "SNS"), ("SNSdp", "SNS에"), ("API", "API"), ("URLdmf", "URL을"), ("iOS", "iOS"), ("dkTek", "았다"), ("Qkffl", "빨리")] {
+            let mut e = Engine::new();
+            assert_eq!(preedit_text(&type_str(&mut e, keys)), shown, "shown {keys}");
+        }
+    }
+
     // User typed `nextjs` and got nex선: the trigram charges the `js` tail 7.9, so
     // `nex|선` (-9.23) beat the whole word (-10.08 with the segment penalty) and
     // 선 passed as a particle. Listed `<stem>js` names are English; `anejs`
