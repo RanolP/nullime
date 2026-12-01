@@ -66,6 +66,12 @@ pub trait Scorer {
     fn known_word(&self, _word: &str) -> bool {
         false
     }
+    /// True when `word` is a registered dictionary word (a developer term
+    /// such as `tmux`). A run that is exactly one is read whole as English
+    /// over any split or other-language reading. The default is false.
+    fn registered_word(&self, _word: &str) -> bool {
+        false
+    }
     /// `score` split into named terms that sum to it, for display
     /// (`Engine::explain`). The default is the score as one term.
     fn explain(&self, strokes: &[Stroke], candidate: &Candidate, rank: usize) -> Vec<Term> {
@@ -464,6 +470,10 @@ impl Scorer for BaselineScorer {
 
     fn known_word(&self, word: &str) -> bool {
         self.en_known.contains(word)
+    }
+
+    fn registered_word(&self, word: &str) -> bool {
+        english::DEV_WORDS.contains(&word)
     }
 
     fn unfinished_bonus(&self, strokes: &[Stroke], candidate: &Candidate) -> f32 {

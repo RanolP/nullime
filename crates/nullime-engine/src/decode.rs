@@ -264,9 +264,11 @@ impl Lattice {
             let (mut best, mut open): (Vec<Node>, Vec<Node>) = (Vec::new(), Vec::new());
             // The whole run typed so far, when it is a listed English word.
             let run0 = run_start(strokes, end);
-            let whole_word = end - run0 >= 2
-                && strokes[run0..end].iter().all(|s| s.ch.is_ascii_lowercase() && !s.shift)
-                && scorer.known_word(&String::from_utf8_lossy(&strokes[run0..end].iter().map(|s| s.ch).collect::<Vec<u8>>()));
+            let run_text = String::from_utf8_lossy(&strokes[run0..end].iter().map(|s| s.ch).collect::<Vec<u8>>()).into_owned();
+            let lower_run = end - run0 >= 2 && strokes[run0..end].iter().all(|s| s.ch.is_ascii_lowercase() && !s.shift);
+            // A registered word beats any other reading; a known one only a jamo-only path.
+            let registered = lower_run && scorer.registered_word(&run_text);
+            let whole_word = lower_run && (registered || scorer.known_word(&run_text));
             // Best path reading that word whole: (total, unfinished, span candidates, prev lang).
             let mut whole: Option<(f32, f32, Vec<Candidate>, Option<Lang>)> = None;
             for start in end.saturating_sub(MAX_SPAN)..end {
@@ -322,7 +324,7 @@ impl Lattice {
             }
             if let Some((total, unfinished, ordered, prev)) = whole {
                 let force = |nodes: &mut Vec<Node>, own: f32, prior: &[Vec<Node>]| {
-                    if self.jamo_only(nodes, prior, run0, end) {
+                    if registered || self.jamo_only(nodes, prior, run0, end) {
                         let top = nodes.iter().map(|n| n.best).fold(f32::MIN, f32::max);
                         let node = Node { best: top.max(own) + 1.0, start: run0, candidates: ordered.clone(), lang: Some(Lang::En), prev };
                         nodes.retain(|n| n.lang != Some(Lang::En));
