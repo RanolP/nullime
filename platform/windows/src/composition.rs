@@ -4,15 +4,18 @@
 //! `trace::tsf` so a trace shows each HRESULT in order.
 
 use serde_json::json;
+use std::cell::RefCell;
 use std::mem::ManuallyDrop;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use windows::core::{implement, ComObject, Interface};
+use windows::core::{implement, ComObject, IUnknown, Interface};
 use windows::Win32::Foundation::RECT;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
-    ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl, ITfInsertAtSelection, ITfRange, INSERT_TEXT_AT_SELECTION_FLAGS,
-    GUID_PROP_ATTRIBUTE, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_ES_ASYNCDONTCARE, TF_ES_READWRITE, TF_ES_SYNC, TF_E_LOCKED, TF_E_SYNCHRONOUS,
-    TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
+    ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl, ITfInputScope, ITfInsertAtSelection, ITfRange, InputScope,
+    INSERT_TEXT_AT_SELECTION_FLAGS, GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_PASSWORD, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_DEFAULT_SELECTION,
+    TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_E_LOCKED, TF_E_SYNCHRONOUS, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 
 use nullime_engine::{Preedit, Response};
@@ -91,6 +94,88 @@ pub fn request(service: ComObject<TextService>, sink: ITfCompositionSink, client
         Ok(hr) if hr.is_err() => log(&format!("async RequestEditSession refused: {hr:?}")),
         Ok(_) => {}
         Err(e) => log(&format!("async RequestEditSession: {e}")),
+    }
+}
+
+/// UTF-16 units of text before the caret handed to the engine as context
+/// (the same as platform/macos).
+const CONTEXT_LEN: i32 = 32;
+
+/// What the document holds at the caret when a composition is about to start.
+#[derive(Debug, Default)]
+pub struct Before {
+    /// Up to `CONTEXT_LEN` UTF-16 units before the selection.
+    pub text: String,
+    /// The field's input scope says password (`IS_PASSWORD`).
+    pub password: bool,
+}
+
+#[implement(ITfEditSession)]
+struct ReadBefore {
+    context: ITfContext,
+    out: Rc<RefCell<Option<Before>>>,
+}
+
+impl ITfEditSession_Impl for ReadBefore_Impl {
+    fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
+        let mut selection = [TF_SELECTION::default()];
+        let mut fetched = 0;
+        tsf("GetSelection", unsafe { self.context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut selection, &mut fetched) }, |_| json!({ "fetched": fetched }))?;
+        let Some(range) = (fetched > 0).then(|| unsafe { ManuallyDrop::take(&mut selection[0].range) }).flatten() else {
+            return Ok(());
+        };
+        let password = is_password(ec, &self.context, &range).unwrap_or_else(|e| {
+            trace::emit("input_scope", || json!({ "err": trace::err(&e) }));
+            false
+        });
+        let text = text_before(ec, &range).unwrap_or_default();
+        *self.out.borrow_mut() = Some(Before { text, password });
+        Ok(())
+    }
+}
+
+/// Reads `Before` in a synchronous read-only session; `None` when the app
+/// refuses the lock or reports no selection. Only granted inside key handling.
+pub fn read_before(client_id: u32, context: &ITfContext) -> Option<Before> {
+    let out = Rc::new(RefCell::new(None));
+    let session: ITfEditSession = ReadBefore { context: context.clone(), out: out.clone() }.into();
+    let flags = TF_ES_READ | TF_ES_SYNC;
+    let r = unsafe { context.RequestEditSession(client_id, &session, flags) };
+    trace::emit("read_before", || match &r {
+        Ok(hr) => json!({ "hr": trace::hr(*hr), "found": out.borrow().is_some() }),
+        Err(e) => json!({ "err": trace::err(e) }),
+    });
+    out.take()
+}
+
+fn is_password(ec: u32, context: &ITfContext, range: &ITfRange) -> windows::core::Result<bool> {
+    unsafe {
+        let value = context.GetProperty(&GUID_PROP_INPUTSCOPE)?.GetValue(ec, range)?;
+        // VT_EMPTY: the app sets no input scope.
+        let Ok(unknown) = IUnknown::try_from(&value) else { return Ok(false) };
+        let scope: ITfInputScope = unknown.cast()?;
+        let mut scopes: *mut InputScope = std::ptr::null_mut();
+        let mut count = 0u32;
+        scope.GetInputScopes(&mut scopes, &mut count)?;
+        if scopes.is_null() {
+            return Ok(false);
+        }
+        let password = std::slice::from_raw_parts(scopes, count as usize).contains(&IS_PASSWORD);
+        CoTaskMemFree(Some(scopes as *const _));
+        Ok(password)
+    }
+}
+
+fn text_before(ec: u32, selection: &ITfRange) -> windows::core::Result<String> {
+    unsafe {
+        let range = selection.Clone()?;
+        range.Collapse(ec, TF_ANCHOR_START)?;
+        let mut moved = 0;
+        range.ShiftStart(ec, -CONTEXT_LEN, &mut moved, std::ptr::null())?;
+        let mut buf = [0u16; CONTEXT_LEN as usize];
+        let mut len = 0u32;
+        range.GetText(ec, 0, &mut buf, &mut len)?;
+        Ok(String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
 

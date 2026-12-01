@@ -116,6 +116,12 @@ pub struct TextService {
     /// Mirrors `Response.preedit.is_some()` of the last engine reply, so
     /// OnTestKeyDown can predict the engine without mutating it.
     composing: Cell<bool>,
+    /// The text the previous key put in the document, when that key went to
+    /// the app and the engine saw it (`feed_idle`). The engine's context is
+    /// then at least as new as the app's; a document read that does not end
+    /// in it is stale (macOS showed `:ㅂ` from such a read) and is skipped.
+    /// Enter is stored as `'\n'` and also matches `'\r'`.
+    fed: Cell<Option<char>>,
     /// engine_new already written to the trace file.
     announced: Cell<bool>,
 }
@@ -123,7 +129,13 @@ pub struct TextService {
 impl TextService {
     pub fn new() -> TextService {
         crate::server::lock();
-        TextService { engine: RefCell::new(crate::dictionary::engine()), session: RefCell::default(), composing: Cell::new(false), announced: Cell::new(false) }
+        TextService {
+            engine: RefCell::new(crate::dictionary::engine()),
+            session: RefCell::default(),
+            composing: Cell::new(false),
+            fed: Cell::new(None),
+            announced: Cell::new(false),
+        }
     }
 
     pub fn atoms(&self) -> Atoms {
@@ -204,6 +216,42 @@ impl TextService_Impl {
         let client_id = self.session.borrow().client_id;
         let sink: ITfCompositionSink = self.to_interface();
         composition::request(self.to_object(), sink, client_id, context, response, sync);
+    }
+
+    /// A key the app gets while idle still tells the engine what now sits
+    /// before the cursor: `:` attaches the next word (vim `:q`), Space and
+    /// Enter detach it. Apps that expose no text (terminals, IMM32 apps
+    /// behind CUAS) depend on this. Feeding twice (OnTestKeyDown, then
+    /// OnKeyDown) leaves the same context.
+    fn feed_idle(&self, ev: Option<&KeyEvent>) {
+        let Some(ev) = ev.filter(|ev| !self.composing.get() && !ev.modifier) else { return };
+        let fed = match ev.key {
+            Key::Char(c) => c as char,
+            Key::Space => ' ',
+            Key::Enter => '\n',
+            _ => return,
+        };
+        self.engine_key(*ev);
+        self.fed.set(Some(fed));
+    }
+
+    /// Before a composition starts: `true` when the field is a password
+    /// (the key goes to the app as typed). Otherwise hands the text before
+    /// the caret to the engine, unless the app reports none or reports text
+    /// older than the key the engine already saw.
+    fn prepare_composition(&self, context: &ITfContext) -> bool {
+        let client_id = self.session.borrow().client_id;
+        let fed = self.fed.take();
+        let Some(before) = composition::read_before(client_id, context) else { return false };
+        if before.password {
+            return true;
+        }
+        let stale = fed.is_some_and(|c| !(before.text.ends_with(c) || (c == '\n' && before.text.ends_with('\r'))));
+        // Empty: the app may expose no text at all; keep the engine's own context.
+        if !before.text.is_empty() && !stale {
+            trace::engine_set_context(self.engine_id(), &mut self.engine.borrow_mut(), &before.text);
+        }
+        false
     }
 
     /// Commits whatever is composing (focus change, deactivation).
@@ -343,6 +391,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let ev = current_key(wparam);
         let (eat, why) = self.decide(ev.as_ref());
         self.key_event("test_key_down", &context, wparam, lparam, ev.as_ref(), (eat, why));
+        if !eat {
+            // TSF skips OnKeyDown for a key this declines.
+            self.feed_idle(ev.as_ref());
+        }
         Ok(eat.into())
     }
 
@@ -355,6 +407,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let (eat, why) = self.decide(ev.as_ref());
         self.key_event("key_down", &context, wparam, lparam, ev.as_ref(), (eat, why));
         let Some(ev) = ev.filter(|_| eat) else {
+            self.feed_idle(ev.as_ref());
             return Ok(false.into());
         };
         let Some(context) = context.as_ref() else {
@@ -363,6 +416,11 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         };
         trace::emit("window", || window_info(Some(context)));
         let was_composing = self.composing.get();
+        // A password field gets the key as typed; returning false hands it on.
+        if !was_composing && self.prepare_composition(context) {
+            trace::emit("key_down_result", || json!({ "handled": false, "why": "password" }));
+            return Ok(false.into());
+        }
         // Ctrl+Space etc. commit and reach the app as a shortcut (spec: 조합키).
         let is_space = ev.key == Key::Space && !ev.modifier;
         let mut response = self.engine_key(ev);
@@ -420,6 +478,7 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         self.flush();
         // The engine's context came from the previous document's commits.
         trace::engine_set_context(self.engine_id(), &mut self.engine.borrow_mut(), "");
+        self.fed.set(None);
         Ok(())
     }
 
