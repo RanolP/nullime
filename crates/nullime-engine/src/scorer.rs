@@ -42,6 +42,12 @@ pub trait Scorer {
     fn symbol_switch_penalty(&self, _next: &Candidate) -> f32 {
         0.0
     }
+    /// `symbol_switch_penalty` when the text before the cursor ends in a
+    /// closing mark (`)`, `]`, a quote): a particle may follow it. The
+    /// default is the symbol penalty.
+    fn closing_switch_penalty(&self, next: &Candidate) -> f32 {
+        self.symbol_switch_penalty(next)
+    }
     /// Subtracted from a Korean span that leaves a lone jamo next to a digit
     /// (`ㅍ4`, `5ㅎ`). The default is 0.
     fn jamo_digit_penalty(&self) -> f32 {
@@ -557,6 +563,17 @@ impl Scorer for BaselineScorer {
             (Lang::Ko, Lang::Ko) if is_jamo_run(&next.text) => KO_JAMO_RUN - KO_LONE_JAMO * next.text.chars().count() as f32,
             (Lang::Ko, Lang::Ko) | (Lang::Ja, Lang::Ja) => 0.0,
             _ => MID_WORD_SWITCH,
+        }
+    }
+
+    fn closing_switch_penalty(&self, next: &Candidate) -> f32 {
+        // A registered particle or word (`)로`, `"를`) reads as after a
+        // word, like after English; any other Korean pays the symbol switch.
+        let word = next.text.trim_end_matches(|c: char| c.is_ascii());
+        if next.lang == Lang::Ko && (lm::ko_particle(word).is_some() || lm::ko_dict(word).is_some_and(|c| c != 'w')) {
+            self.korean_after_word(&next.text).min(SYMBOL_SWITCH)
+        } else {
+            self.symbol_switch_penalty(next)
         }
     }
 

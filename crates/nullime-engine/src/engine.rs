@@ -149,7 +149,9 @@ impl Engine {
                 Some(_) if !composing && !ch.is_ascii_alphabetic() => {
                     // The app now holds this character: a symbol attaches the
                     // next word to it (`:q`), a digit does not.
-                    self.context.symbol = ch.is_ascii_punctuation();
+                    let closing = is_closing_mark(ch);
+                    self.context.symbol = ch.is_ascii_punctuation() && !closing;
+                    self.context.closing = closing;
                     self.context.digit = ch.is_ascii_digit();
                     pass()
                 }
@@ -166,6 +168,7 @@ impl Engine {
                 // The space or newline follows the commit, so no symbol is attached.
                 let r = self.finish();
                 self.context.symbol = false;
+                self.context.closing = false;
                 self.context.digit = false;
                 r
             }
@@ -189,7 +192,12 @@ impl Engine {
                 self.composing_response()
             }
             Key::Left => {
-                self.caret = self.caret.saturating_sub(1);
+                // Left at the start leaves the composition the same way Right
+                // at the end does.
+                if self.caret == 0 {
+                    return Response { handled: true, ..self.finish() };
+                }
+                self.caret -= 1;
                 self.composing_response()
             }
             Key::Right => {
@@ -326,7 +334,7 @@ impl Engine {
         let commit: String = self.segments(None).iter().map(|s| s.text.as_str()).collect();
         if !commit.is_empty() {
             let c = text_context(&commit);
-            self.context = Context { lang: c.lang.or(self.context.lang), symbol: c.symbol, digit: c.digit };
+            self.context = Context { lang: c.lang.or(self.context.lang), symbol: c.symbol, closing: c.closing, digit: c.digit };
         }
         self.strokes.clear();
         self.segs.clear();
@@ -440,7 +448,14 @@ fn text_lang(text: &str) -> Option<Lang> {
 }
 
 fn text_context(text: &str) -> Context {
-    Context { lang: text_lang(text), symbol: text.chars().next_back().is_some_and(|c| c.is_ascii_punctuation()), digit: text.chars().next_back().is_some_and(|c| c.is_ascii_digit()) }
+    let closing = text.bytes().next_back().is_some_and(is_closing_mark);
+    Context { lang: text_lang(text), symbol: text.chars().next_back().is_some_and(|c| c.is_ascii_punctuation()) && !closing, closing, digit: text.chars().next_back().is_some_and(|c| c.is_ascii_digit()) }
+}
+
+/// A mark that closes something (`f(x)`, `[1]`, `"s"`): a Korean particle may
+/// follow it directly.
+fn is_closing_mark(c: impl Into<u32>) -> bool {
+    matches!(char::from_u32(c.into()), Some(')' | ']' | '}' | '"' | '\''))
 }
 
 fn pass() -> Response {
@@ -718,19 +733,27 @@ mod tests {
         assert!(!r.commit.contains("tana"), "commit is converted text, not raw: {}", r.commit);
     }
 
-    // Catches the caret running off the left end (D8), and Right at the right
-    // end stepping the app caret instead of ending the composition.
+    // Catches Left at the left end or Right at the right end stepping the app
+    // caret instead of ending the composition.
     #[test]
-    fn left_stops_at_start_and_right_at_end_commits() {
+    fn left_at_start_and_right_at_end_commit() {
         let mut e = Engine::new();
         type_str(&mut e, "dkssud");
-        for _ in 0..10 {
+        for _ in 0..6 {
             press(&mut e, Key::Left);
         }
         assert_eq!(e.caret, 0);
-        let p = press(&mut e, Key::Left).preedit.unwrap();
-        assert_eq!((p.cursor, p.expanded), (0, Some(0)));
+        let r = press(&mut e, Key::Left);
+        assert_eq!(r, Response { handled: true, commit: "안녕".into(), preedit: None });
+        assert!(!press(&mut e, Key::Left).handled);
+
+        type_str(&mut e, "dkssud");
         for _ in 0..6 {
+            press(&mut e, Key::Left);
+        }
+        let p = press(&mut e, Key::Right).preedit.unwrap();
+        assert_eq!(p.cursor, 1);
+        for _ in 0..5 {
             let r = press(&mut e, Key::Right);
             assert!(r.handled && r.commit.is_empty() && r.preedit.is_some());
         }
@@ -1014,6 +1037,23 @@ mod tests {
         type_str(&mut e, "dkssud)");
         press(&mut e, Key::Space);
         assert_eq!(preedit_text(&type_str(&mut e, "wq")), "ㅈㅂ");
+    }
+
+    // `)fh` stayed English: the idle `)` made the next word a symbol-bound
+    // one. After a closing mark a registered particle reads Korean (`f(x)로`);
+    // English and Japanese words keep their reading.
+    #[test]
+    fn particle_after_closing_mark_reads_korean() {
+        for (before, keys, shown) in [(")", "fh", "로"), ("]", "fh", "로"), ("\"", "fh", "로"), (")", "for", "for"), (")", "the", "the"), (":", "fh", "fh")] {
+            let mut e = Engine::new();
+            for b in before.bytes() {
+                press(&mut e, Key::Char(b));
+            }
+            assert_eq!(preedit_text(&type_str(&mut e, keys)), shown, "{before}{keys}");
+        }
+        let mut e = Engine::new();
+        e.set_context("f(x)");
+        assert_eq!(preedit_text(&type_str(&mut e, "fh")), "로");
     }
 
     // User typed 코드 (`zhem`) after English text and got `zhem`: the context

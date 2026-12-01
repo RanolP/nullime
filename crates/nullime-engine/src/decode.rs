@@ -98,6 +98,10 @@ pub struct Context {
     /// It ends in ASCII punctuation, so the next word is attached to a symbol
     /// (vim `:wq`, `./configure`); `lang` is then beside the point.
     pub symbol: bool,
+    /// It ends in a closing mark (`)`, `]`, `}`, a quote): the next word may
+    /// be a particle bound to what the mark closes (`f(x)로`). `symbol` is
+    /// false then, and only a Korean reading is treated differently.
+    pub closing: bool,
     /// It ends in a digit: a Korean reading of the next word must not open
     /// with a lone jamo (`5g` stays English).
     pub digit: bool,
@@ -112,7 +116,9 @@ impl Context {
             0.0
         };
         digit
-            + if self.symbol {
+            + if self.closing {
+                scorer.closing_switch_penalty(next)
+            } else if self.symbol {
                 scorer.symbol_switch_penalty(next)
             } else {
                 self.lang.map_or(0.0, |c| scorer.context_switch_after(c, span, next))
