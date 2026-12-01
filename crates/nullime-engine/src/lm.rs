@@ -31,7 +31,9 @@ static KO_DICT: &str = include_str!("../data/ko_dict.txt");
 
 /// The class of `s` if it is a registered word that never stands alone: 'p'
 /// for a 조사 from ko_particle.txt, 'n' for a dependent noun and 'e' for an
-/// ending, both from ko_dict.txt.
+/// ending, both from ko_dict.txt. 'w' is a free-standing content noun (loanword
+/// such as 가챠): it earns the dictionary bonus anywhere in a run and gets no
+/// `KO_DICT_AFTER_WORD` discount after English.
 pub fn ko_dict(s: &str) -> Option<char> {
     static WORDS: std::sync::OnceLock<std::collections::HashMap<&'static str, char>> = std::sync::OnceLock::new();
     WORDS

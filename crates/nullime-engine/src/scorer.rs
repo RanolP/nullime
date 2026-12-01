@@ -60,6 +60,12 @@ pub trait Scorer {
     fn unfinished_bonus(&self, _strokes: &[Stroke], _candidate: &Candidate) -> f32 {
         0.0
     }
+    /// True when the lowercase letters `word` are a listed English word. A run
+    /// that is one makes the decoder prefer it whole over a reading with no
+    /// complete Hangul syllable (`npx` is not ㅞㅌ). The default is false.
+    fn known_word(&self, _word: &str) -> bool {
+        false
+    }
     /// `score` split into named terms that sum to it, for display
     /// (`Engine::explain`). The default is the score as one term.
     fn explain(&self, strokes: &[Stroke], candidate: &Candidate, rank: usize) -> Vec<Term> {
@@ -97,6 +103,10 @@ const RANDOM_KEY: f32 = 3.2580965;
 /// ln P of a syllable outside KS X 1001's 2350, below every syllable in the
 /// table (the rarest is about -14.7).
 const KO_RARE_SYLLABLE: f32 = -15.0;
+/// Floor of a syllable inside the 2350 after its context: the bigram runs to
+/// -17 and -18.5 for loanword syllables like 챠, below a syllable outside the
+/// table, so the floor is the lone-jamo cost.
+const KO_RARE_PAIR: f32 = -12.0;
 /// ln P of a lone jamo, a key that joined no syllable.
 const KO_LONE_JAMO: f32 = -12.0;
 /// ln P of a whole candidate of 2+ identical lone jamo (ㅋㅋㅋ, ㅠㅠ): typed on
@@ -117,6 +127,12 @@ const KO_DICT_BONUS_ONE: f32 = 2.0;
 /// number (`10cm정도`), where it is read like a particle.
 const KO_DICT_AFTER_WORD: f32 = -6.0;
 const EN_WORD_BONUS: f32 = 3.0;
+/// Charged per lowercase English word of 2+ letters that is in no word list
+/// (en_words.txt, SAMPLE_WORDS, DEV_WORDS, JS_STEMS). The letter trigram
+/// scores such a word like `cirk` +11.2 over a Korean reading that has to pay
+/// for a rare syllable (`가챠가`, `챠가`), so English won the keys of 가챠가.
+const EN_UNKNOWN_MIN_LETTERS: usize = 3;
+const EN_UNKNOWN_WORD: f32 = 6.0;
 /// JavaScript projects named `<stem>js` (`nextjs`, `vuejs`). The letter
 /// trigram charges the `js` tail 7.9 (`next` -0.72, `nextjs` -8.58 against
 /// random keys), enough for `nex|선` (-9.23, with the 선 non-particle charge
@@ -223,6 +239,16 @@ impl BaselineScorer {
             || self.en_known.contains(String::from_utf8_lossy(&run.iter().map(|s| s.ch).collect::<Vec<u8>>()).as_ref())
     }
 
+    /// A lowercase word of `EN_UNKNOWN_MIN_LETTERS`+ letters in no word list.
+    fn unknown_word(&self, w: &str) -> bool {
+        w.len() >= EN_UNKNOWN_MIN_LETTERS
+            && w.bytes().all(|c| c.is_ascii_lowercase())
+            && js_stem(w).is_none()
+            && !self.en_words.contains(w)
+            && !english::DEV_WORDS.contains(&w)
+            && !self.en_known.contains(w)
+    }
+
     fn english(&self, text: &str) -> Terms {
         // Digits and punctuation are literal in every language, so they
         // score 0 and only letter runs decide.
@@ -234,6 +260,8 @@ impl BaselineScorer {
             let lower = w.to_ascii_lowercase();
             if self.en_words.contains(lower.as_str()) || english::DEV_WORDS.contains(&lower.as_str()) {
                 bonus += EN_WORD_BONUS;
+            } else if !text.bytes().any(|c| c.is_ascii_digit()) && self.unknown_word(w) {
+                bonus -= EN_UNKNOWN_WORD;
             }
         }
         [("lm", logp), ("random_keys", keys), ("word_list", bonus), ("mid_word_capital", -MID_WORD_CAPITAL * capitals)]
@@ -251,7 +279,8 @@ impl BaselineScorer {
     fn korean_after_word(&self, text: &str) -> f32 {
         let general = korean_logp(text);
         let word = text.trim_end_matches(|c: char| c.is_ascii());
-        let after = match lm::ko_particle(word).or_else(|| lm::ko_dict(word).map(|_| KO_DICT_AFTER_WORD)) {
+        // A content noun ('w') after English is an ordinary switch, not a bound word.
+        let after = match lm::ko_particle(word).or_else(|| lm::ko_dict(word).filter(|&c| c != 'w').map(|_| KO_DICT_AFTER_WORD)) {
             Some(p) => ((1.0 - KO_NON_PARTICLE) * p.exp() + KO_NON_PARTICLE * general.exp()).ln(),
             None => KO_NON_PARTICLE.ln() + general,
         };
@@ -353,7 +382,7 @@ fn is_jamo_run(text: &str) -> bool {
 /// a flat cost for other syllables and for lone jamo, 0 for anything else.
 fn korean_char_logp(prev: Option<char>, c: char) -> f32 {
     match c {
-        '가'..='힣' => lm::ko_pair(prev, Some(c)).unwrap_or(KO_RARE_SYLLABLE),
+        '가'..='힣' => lm::ko_pair(prev, Some(c)).map_or(KO_RARE_SYLLABLE, |p| p.max(KO_RARE_PAIR)),
         _ if hangul::is_lone_jamo(c) => KO_LONE_JAMO,
         _ => 0.0,
     }
@@ -380,8 +409,8 @@ fn korean_logp(text: &str) -> f32 {
 }
 
 /// The most bonus registered words can earn side by side in
-/// `text`, none of them its first syllable group: a word counts only when a
-/// syllable of the same text comes before it (spaces and punctuation do not
+/// `text`. A bound word (n, e) counts only when a
+/// syllable of the same text comes before it; a content noun (w) counts anywhere (spaces and punctuation do not
 /// reset that, so `할 수` counts 수).
 fn dict_bonus(text: &str) -> f32 {
     let chars: Vec<char> = text.chars().collect();
@@ -394,18 +423,18 @@ fn dict_bonus(text: &str) -> f32 {
         if !is_syl(chars[i]) {
             continue;
         }
-        if seen {
-            for len in 1..=lm::KO_DICT_MAX.min(chars.len() - i) {
-                let word = &chars[i..i + len];
-                if !word.iter().all(|&c| is_syl(c)) {
-                    break;
-                }
-                // 조사 are left out: 가, 이, 은 inside a run are mostly plain
-                // syllables (나가|ㄹ must not gain from 가), and a 조사 after
-                // English is scored by `korean_after_word`.
-                if lm::ko_dict(&word.iter().collect::<String>()).is_some_and(|c| c != 'p') {
-                    best[i + len] = best[i + len].max(best[i] + if len == 1 { KO_DICT_BONUS_ONE } else { KO_DICT_BONUS });
-                }
+        for len in 1..=lm::KO_DICT_MAX.min(chars.len() - i) {
+            let word = &chars[i..i + len];
+            if !word.iter().all(|&c| is_syl(c)) {
+                break;
+            }
+            // 조사 are left out: 가, 이, 은 inside a run are mostly plain
+            // syllables (나가|ㄹ must not gain from 가), and a 조사 after
+            // English is scored by `korean_after_word`.
+            // A content noun ('w') is free-standing, so it earns the bonus
+            // at the start of a run too.
+            if lm::ko_dict(&word.iter().collect::<String>()).is_some_and(|c| c == 'w' || (seen && c != 'p')) {
+                best[i + len] = best[i + len].max(best[i] + if len == 1 { KO_DICT_BONUS_ONE } else { KO_DICT_BONUS });
             }
         }
         seen = true;
@@ -427,6 +456,10 @@ impl Scorer for BaselineScorer {
         SEGMENT_PENALTY
     }
 
+    fn known_word(&self, word: &str) -> bool {
+        self.en_known.contains(word)
+    }
+
     fn unfinished_bonus(&self, strokes: &[Stroke], candidate: &Candidate) -> f32 {
         if !strokes.last().is_some_and(|s| s.ch.is_ascii_lowercase()) {
             return 0.0;
@@ -435,7 +468,10 @@ impl Scorer for BaselineScorer {
         match candidate.lang {
             Lang::En => {
                 let word = &text[text.rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |i| i + 1)..];
-                lm::en_prefix(word) - lm::en_word(word)
+                // An unknown word may only be the start of a known one (`wor`).
+                let lower = word.to_ascii_lowercase();
+                let refund = if self.unknown_word(word) && self.en_known.iter().any(|k| k.starts_with(lower.as_str())) { EN_UNKNOWN_WORD } else { 0.0 };
+                lm::en_prefix(word) - lm::en_word(word) + refund
             }
             Lang::Ko => {
                 let last = text.chars().next_back().expect("a span reads as some text");
@@ -526,3 +562,4 @@ impl Scorer for BaselineScorer {
         }
     }
 }
+

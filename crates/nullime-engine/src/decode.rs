@@ -262,6 +262,13 @@ impl Lattice {
     ) {
         for end in self.len() + 1..=strokes.len() {
             let (mut best, mut open): (Vec<Node>, Vec<Node>) = (Vec::new(), Vec::new());
+            // The whole run typed so far, when it is a listed English word.
+            let run0 = run_start(strokes, end);
+            let whole_word = end - run0 >= 2
+                && strokes[run0..end].iter().all(|s| s.ch.is_ascii_lowercase() && !s.shift)
+                && scorer.known_word(&String::from_utf8_lossy(&strokes[run0..end].iter().map(|s| s.ch).collect::<Vec<u8>>()));
+            // Best path reading that word whole: (total, unfinished, span candidates, prev lang).
+            let mut whole: Option<(f32, f32, Vec<Candidate>, Option<Lang>)> = None;
             for start in end.saturating_sub(MAX_SPAN)..end {
                 let span = &strokes[start..end];
                 let cands = candidates(span, interpreters, scorer);
@@ -291,12 +298,16 @@ impl Lattice {
                         let beats = |best: &[Node], total: f32| {
                             best.iter().find(|n| n.lang == Some(cand.lang)).is_none_or(|n| total > n.best)
                         };
-                        if !beats(&best, total) && !beats(&open, total + unfinished) {
+                        let is_whole = whole_word && start == run0 && cand.lang == Lang::En;
+                        if !is_whole && !beats(&best, total) && !beats(&open, total + unfinished) {
                             continue;
                         }
                         // The path's reading goes first; the rest keep score order.
                         let mut ordered: Vec<Candidate> = cands.iter().map(|(c, _, _)| c.clone()).collect();
                         ordered[..=i].rotate_right(1);
+                        if is_whole && whole.as_ref().is_none_or(|w| total + unfinished > w.0 + w.1) {
+                            whole = Some((total, unfinished, ordered.clone(), prev.lang));
+                        }
                         let node = |best| Node {
                             best,
                             start,
@@ -309,10 +320,47 @@ impl Lattice {
                     }
                 }
             }
+            if let Some((total, unfinished, ordered, prev)) = whole {
+                let force = |nodes: &mut Vec<Node>, own: f32, prior: &[Vec<Node>]| {
+                    if self.jamo_only(nodes, prior, run0, end) {
+                        let top = nodes.iter().map(|n| n.best).fold(f32::MIN, f32::max);
+                        let node = Node { best: top.max(own) + 1.0, start: run0, candidates: ordered.clone(), lang: Some(Lang::En), prev };
+                        nodes.retain(|n| n.lang != Some(Lang::En));
+                        nodes.push(node);
+                    }
+                };
+                force(&mut best, total, &self.nodes);
+                force(&mut open, total + unfinished, &self.nodes);
+            }
             assert!(!best.is_empty(), "end > start and candidates are never empty");
             self.nodes.push(best);
             self.open.push(open);
         }
+    }
+
+    /// True when the best of `last` (the paths ending at `end`) reads
+    /// `run0..end` with no complete Hangul syllable: only ASCII and bare jamo,
+    /// at least one jamo. A path of one English span has none, so is not one.
+    fn jamo_only(&self, last: &[Node], prior: &[Vec<Node>], run0: usize, end: usize) -> bool {
+        let Some(mut node) = last.iter().reduce(|a, b| if b.best > a.best { b } else { a }) else { return false };
+        let (mut at, mut jamo) = (end, false);
+        while at > run0 {
+            if node.start < run0 {
+                return false;
+            }
+            let Some(text) = node.candidates.first().map(|c| &c.text) else { return false };
+            for c in text.chars() {
+                if ('\u{3131}'..='\u{3163}').contains(&c) {
+                    jamo = true;
+                } else if !c.is_ascii() {
+                    return false;
+                }
+            }
+            at = node.start;
+            let Some(p) = prior[at].iter().find(|n| n.lang == node.prev) else { return false };
+            node = p;
+        }
+        jamo
     }
 
     /// The best path's spans, in order. With `unfinished` the last span is
