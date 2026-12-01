@@ -24,6 +24,13 @@ class InputController: IMKInputController {
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event, event.type == .keyDown, let client = sender as? (IMKTextInput & NSObjectProtocol) else { return false }
+        // Password fields turn on secure event input. NullIME is ASCII-capable
+        // (Latn in its repertoire), so macOS keeps it selected there; type the
+        // keys as they are instead of composing.
+        if IsSecureEventInputEnabled() {
+            if composing { flush(client) }
+            return false
+        }
         let flags = event.modifierFlags
         guard let ev = mapKeycode(
             keycode: event.keyCode,
@@ -104,12 +111,24 @@ class InputController: IMKInputController {
                 .markedClauseSegment: i,
             ]))
         }
-        let caret = preedit.segments.flatMap { $0.text.unicodeScalars }.prefix(Int(preedit.cursor)).reduce(0) { $0 + $1.utf16.count }
+        var caret = preedit.segments.flatMap { $0.text.unicodeScalars }.prefix(Int(preedit.cursor)).reduce(0) { $0 + $1.utf16.count }
+        // Terminals (Rex, on Ghostty's renderer) draw the marked text without the
+        // selectionRange caret, so a caret moved inside the composition was
+        // invisible. Draw it as a glyph; at the end, the app's own caret suffices.
+        var marker: Int?
+        if caret < text.length {
+            let attrs = text.attributes(at: caret, effectiveRange: nil)
+            text.insert(NSAttributedString(string: Self.caretGlyph, attributes: attrs), at: caret)
+            marker = caret
+            caret += (Self.caretGlyph as NSString).length
+        }
         client.setMarkedText(text, selectionRange: NSRange(location: caret, length: 0), replacementRange: notFound)
-        showCandidates(preedit, client: client)
+        showCandidates(preedit, marker: marker, client: client)
     }
 
-    private func showCandidates(_ preedit: FfiPreedit, client: IMKTextInput) {
+    private static let caretGlyph = "│"
+
+    private func showCandidates(_ preedit: FfiPreedit, marker: Int?, client: IMKTextInput) {
         let focused = min(Int(preedit.focused), preedit.segments.count - 1)
         let segment = preedit.segments[focused]
         guard !segment.candidates.isEmpty else { CandidatePanel.shared.hide(); return }
@@ -117,7 +136,8 @@ class InputController: IMKInputController {
         // the inline session"), not a document offset. Some apps answer .zero
         // for an index past the first character; fall back to the start of
         // the marked text, then to the panel's last position.
-        let before = preedit.segments[..<focused].reduce(0) { $0 + $1.text.utf16.count }
+        var before = preedit.segments[..<focused].reduce(0) { $0 + $1.text.utf16.count }
+        if let marker, marker < before { before += (Self.caretGlyph as NSString).length }
         var lineRect = NSRect.zero
         _ = client.attributes(forCharacterIndex: before, lineHeightRectangle: &lineRect)
         if lineRect == .zero && before > 0 {

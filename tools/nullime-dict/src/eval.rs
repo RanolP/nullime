@@ -63,8 +63,8 @@ pub fn run(asset: &Path, tsv: Option<&Path>, ajimee: Option<&Path>, mixed: Optio
 }
 
 /// Types `keys` into a fresh engine. Returns the text the app ends up with and
-/// the segments shown before each commit, for miss reports. The two can
-/// differ: commit reads the last word as finished, the display as unfinished.
+/// the segments shown before each commit, for miss reports. The commit equals
+/// the last preview (D23), so the two only differ by the display's markup.
 fn type_line(asset: &JaAsset, keys: &str) -> (String, String) {
     let mut engine = Engine::with_ja_dictionary(asset.clone());
     let (mut text, mut shown, mut last) = (String::new(), String::new(), String::new());

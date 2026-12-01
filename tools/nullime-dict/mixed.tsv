@@ -88,3 +88,27 @@ then rm	then rm
 type dir	type dir
 dlwp rm	이제 그
 git rmfjsep	git 그런데
+## alnum
+slf4j	slf4j
+log4j	log4j
+k8s	k8s
+i18n	i18n
+mp3	mp3
+h264	h264
+utf8	utf8
+## jamo
+dz	ㅇㅋ
+dz dz	ㅇㅋ ㅇㅋ
+dkssud dz	안녕 ㅇㅋ
+zz	ㅋㅋ
+gg	ㅎㅎ
+tr	tr
+fd	fd
+## js
+nextjs	nextjs
+nodejs	nodejs
+reactjs	reactjs
+vuejs	vuejs
+threejs	threejs
+nestjs	nestjs
+nextjs dkssud	nextjs 안녕

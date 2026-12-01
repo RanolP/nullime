@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::{english, hangul, lm, romaji, Candidate, Lang, Stroke};
+use crate::{decode, english, hangul, lm, romaji, Candidate, Lang, Stroke};
 
 /// Higher is better; scores of the segments on a path are summed.
 pub trait Scorer {
@@ -29,6 +29,11 @@ pub trait Scorer {
     fn symbol_switch_penalty(&self, _next: &Candidate) -> f32 {
         0.0
     }
+    /// Subtracted instead of `mid_word_switch_penalty` when the boundary cuts
+    /// an identifier with a digit inside (`slf|4j`), whatever the languages.
+    fn identifier_switch_penalty(&self, prev: Lang, strokes: &[Stroke], next: &Candidate) -> f32 {
+        self.mid_word_switch_penalty(prev, strokes, next)
+    }
     /// Added to `score` when the span ends at the last keystroke and that is a
     /// letter, so the word may still go on: how much likelier the candidate
     /// is as the start of a word than as a whole one. Scoring the word being
@@ -52,7 +57,8 @@ pub struct Term {
     pub value: f32,
 }
 
-/// Every score `BaselineScorer` gives is the sum of at most this many terms.
+/// Every score `BaselineScorer` gives is the sum of at most this many terms,
+/// besides the identifier term.
 const TERMS: usize = 4;
 type Terms = [(&'static str, f32); TERMS];
 
@@ -77,6 +83,14 @@ const KO_LONE_JAMO: f32 = -12.0;
 /// purpose, so one token, not one lone jamo per key.
 const KO_JAMO_RUN: f32 = -6.0;
 const EN_WORD_BONUS: f32 = 3.0;
+/// JavaScript projects named `<stem>js` (`nextjs`, `vuejs`). The letter
+/// trigram charges the `js` tail 7.9 (`next` -0.72, `nextjs` -8.58 against
+/// random keys), enough for `nex|선` (-9.23, with the 선 non-particle charge
+/// of 6.9) to beat the whole word and for the pure Korean 펴던 (+0.29) to beat
+/// `vuejs` (-12.08). A closed list, since `js` in general is the Korean
+/// `ㅓㄴ` (`anejs` is 무던, +3.92, English +6.7 if `js` were free):
+/// only these stems read as the name, with `js` free in the model.
+const JS_STEMS: &[&str] = &["next", "node", "react", "vue", "three", "nest", "express", "angular", "nuxt", "ember", "backbone", "meteor"];
 const PER_LETTER: f32 = 0.3;
 const JA_RANK_STEP: f32 = 0.05;
 // Japanese: the kana bigram's ln P of the best reading, like the other two
@@ -126,6 +140,11 @@ const SYMBOL_SWITCH: f32 = 7.0;
 // text. Must beat the 두벌식 reading less CONTEXT_SWITCH: `cmd` trails 층 by
 // 11.1, so below 8.1 `open cmd` -> open 층.
 const CLI_AFTER_ENGLISH: f32 = 10.0;
+// Charged to a Korean or Japanese span that holds a digit run with a letter on
+// each side (`slf4j`, `k8s`), and to a boundary that cuts one: such a token is
+// an identifier, which no syllable model reads. `3cmd` and `0.1mm` have no
+// letter before the digit, so they are untouched.
+const IDENTIFIER_NON_ENGLISH: f32 = 8.0;
 
 impl Default for BaselineScorer {
     fn default() -> Self {
@@ -139,7 +158,7 @@ impl BaselineScorer {
         // score 0 and only letter runs decide.
         let (mut logp, mut keys, mut bonus) = (0.0, 0.0, 0.0);
         for w in text.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()) {
-            logp += lm::en_word(w);
+            logp += lm::en_word(js_stem(w).unwrap_or(w));
             keys += RANDOM_KEY * w.len() as f32;
             if self.en_words.contains(w.to_ascii_lowercase().as_str()) {
                 bonus += EN_WORD_BONUS;
@@ -179,7 +198,13 @@ impl BaselineScorer {
         ]
     }
 
-    fn terms(&self, strokes: &[Stroke], candidate: &Candidate, rank: usize) -> Terms {
+    fn terms(&self, strokes: &[Stroke], candidate: &Candidate, rank: usize) -> [(&'static str, f32); TERMS + 1] {
+        let [a, b, c, d] = self.base_terms(strokes, candidate, rank);
+        let ident = if candidate.lang != Lang::En && decode::identifier_inside(strokes) { -IDENTIFIER_NON_ENGLISH } else { 0.0 };
+        [a, b, c, d, ("identifier", ident)]
+    }
+
+    fn base_terms(&self, strokes: &[Stroke], candidate: &Candidate, rank: usize) -> Terms {
         let letters = letters(strokes);
         match candidate.lang {
             Lang::En => self.english(&candidate.text),
@@ -205,6 +230,12 @@ impl BaselineScorer {
     }
 }
 
+/// The stem of a listed `<stem>js` name, case ignored.
+fn js_stem(word: &str) -> Option<&str> {
+    let stem = &word[..word.len().checked_sub(2)?];
+    (word[stem.len()..].eq_ignore_ascii_case("js") && JS_STEMS.contains(&stem.to_ascii_lowercase().as_str())).then_some(stem)
+}
+
 fn letters(strokes: &[Stroke]) -> f32 {
     strokes.iter().filter(|s| s.ch.is_ascii_lowercase()).count() as f32
 }
@@ -214,10 +245,17 @@ fn long_marks(strokes: &[Stroke]) -> f32 {
     strokes.windows(2).filter(|w| w[1].ch == b'-' && matches!(w[0].ch, b'a' | b'i' | b'u' | b'e' | b'o')).count() as f32
 }
 
-/// Wholly 2+ identical lone jamo.
+/// Common Korean 초성 abbreviations (ㅇㅋ = 오케이), typed as a word of their
+/// own: scored like a jamo run. A closed list, since any two jamo are not a word.
+/// Left out: ㅅㄱ (`tr`) and ㄹㅇ (`fd`) are shell commands; ㄴㄴ ㅇㅇ ㄷㄷ ㅂㅂ are
+/// identical runs already.
+const JAMO_ABBREVIATIONS: [&str; 6] = ["ㅇㅋ", "ㄱㅅ", "ㅈㅅ", "ㅊㅋ", "ㅎㅇ", "ㅇㅈ"];
+
+/// Wholly 2+ identical lone jamo, or a listed 초성 abbreviation.
 fn is_jamo_run(text: &str) -> bool {
     let first = text.chars().next();
-    text.chars().count() > 1 && first.is_some_and(|f| hangul::is_lone_jamo(f) && text.chars().all(|c| c == f))
+    JAMO_ABBREVIATIONS.contains(&text)
+        || (text.chars().count() > 1 && first.is_some_and(|f| hangul::is_lone_jamo(f) && text.chars().all(|c| c == f)))
 }
 
 fn korean_logp(text: &str) -> f32 {
@@ -267,6 +305,10 @@ impl Scorer for BaselineScorer {
             }
             Lang::Ja => 0.0,
         }
+    }
+
+    fn identifier_switch_penalty(&self, _prev: Lang, _strokes: &[Stroke], _next: &Candidate) -> f32 {
+        IDENTIFIER_NON_ENGLISH
     }
 
     fn mid_word_switch_penalty(&self, prev: Lang, strokes: &[Stroke], next: &Candidate) -> f32 {

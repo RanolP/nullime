@@ -156,7 +156,7 @@ impl Engine {
                     self.edit_at(self.caret);
                     self.strokes.insert(self.caret, stroke);
                     self.caret += 1;
-                    self.redecode(true);
+                    self.redecode();
                     self.composing_response()
                 }
                 None => self.finish(),
@@ -183,7 +183,7 @@ impl Engine {
                     self.lattice_from = 0;
                     return Response { handled: true, commit: String::new(), preedit: None };
                 }
-                self.redecode(true);
+                self.redecode();
                 self.composing_response()
             }
             Key::Left => {
@@ -244,6 +244,9 @@ impl Engine {
                             None => vec![Term { name: "unread", value: *score }],
                         };
                         let switch = match (prev, context) {
+                            (Some(p), _) if decode::identifier_boundary(&self.strokes, seg.start) => {
+                                scorer.identifier_switch_penalty(p, strokes, c)
+                            }
                             (Some(p), _) => scorer.mid_word_switch_penalty(p, strokes, c),
                             (None, Some(ctx)) => ctx.switch(scorer, c),
                             (None, None) => 0.0,
@@ -272,11 +275,8 @@ impl Engine {
     }
 
     fn finish(&mut self) -> Response {
-        // The word is done now, so the last segment is read as a finished
-        // word; while typing it was read as one that may go on.
-        if self.segs.last().is_some_and(|s| !s.pinned) {
-            self.redecode(false);
-        }
+        // D23: the commit is the preview as last shown; the last segment is
+        // not re-picked as a finished word.
         let commit: String = self.segments(None).iter().map(|s| s.text.as_str()).collect();
         if !commit.is_empty() {
             let c = text_context(&commit);
@@ -291,8 +291,8 @@ impl Engine {
     }
 
     /// Re-reads everything after the last pinned segment, the last segment as
-    /// a word still being typed when `unfinished` (`Lattice::spans`).
-    fn redecode(&mut self, unfinished: bool) {
+    /// a word still being typed (`Lattice::spans`).
+    fn redecode(&mut self) {
         let keep = self.segs.iter().rposition(|s| s.pinned).map_or(0, |i| i + 1);
         self.segs.truncate(keep);
         let from = self.segs.last().map_or(0, |s| s.end);
@@ -304,7 +304,7 @@ impl Engine {
         let tail = &self.strokes[from..];
         self.lattice.truncate(self.lattice.len().min(tail.len()));
         self.lattice.extend(tail, &self.interpreters, self.scorer.as_ref());
-        let spans = self.lattice.spans(unfinished);
+        let spans = self.lattice.spans(true);
         self.segs.extend(spans.into_iter().map(|span| Seg {
             start: from + span.start,
             end: from + span.end,
@@ -530,6 +530,20 @@ mod tests {
         }
     }
 
+    // Regression: user typed `dz` and got `dz` instead of ㅇㅋ; only identical-jamo
+    // runs scored as a token, so a mixed 초성 abbreviation lost to English.
+    // `tr` (a shell command) stays English: it is not on the list.
+    #[test]
+    fn jamo_abbreviation_reads_as_korean() {
+        for (keys, want) in [("dz", "ㅇㅋ"), ("tr", "tr")] {
+            assert_eq!(preedit_text(&type_str(&mut Engine::new(), keys)), want, "{keys}");
+        }
+        let mut e = Engine::new();
+        type_str(&mut e, "dkssud ");
+        assert_eq!(preedit_text(&type_str(&mut e, "dz")), "ㅇㅋ");
+        assert_eq!(press(&mut e, Key::Space).commit, "ㅇㅋ");
+    }
+
     // Catches D13 regressions: digits/punctuation join the composition next to Hangul.
     // Starts with a letter so the digits are mid-composition, not idle.
     #[test]
@@ -630,8 +644,8 @@ mod tests {
         assert!(!press(&mut e, Key::Right).handled);
     }
 
-    // Catches Right at the end committing the last word as still unfinished:
-    // it must equal reset() (`sudo` reads 녀애 when finished, sudo while typed).
+    // Catches Right at the end committing differently from reset(): both must
+    // give the preview's text (D23).
     #[test]
     fn right_at_end_commits_like_reset() {
         for keys in ["sudo", "tokyo", "Rustfmf", "dkssud"] {
@@ -641,6 +655,26 @@ mod tests {
             let (r, want) = (press(&mut a, Key::Right), b.reset());
             assert_eq!((r.handled, r.commit, r.preedit), (true, want.commit, None), "{keys}");
         }
+    }
+
+    // Catches the commit differing from the preview (D23): the user saw `sudo`
+    // in the preview and got 녀애 (the last word re-picked as finished); `qt`
+    // previewed ㅂㅅ but committed qt. Also with an Up/Down pick.
+    #[test]
+    fn commit_equals_preview() {
+        let shown = |p: &Preedit| p.segments.iter().map(|s| s.text.as_str()).collect::<String>();
+        for keys in ["sudo", "qt", "tokyo", "dkssud", "GitHubni"] {
+            let mut e = Engine::new();
+            let p = type_str(&mut e, keys).preedit.unwrap();
+            assert_eq!(e.reset().commit, shown(&p), "{keys}");
+            let mut e = Engine::new();
+            let p = type_str(&mut e, keys).preedit.unwrap();
+            assert_eq!(press(&mut e, Key::Space).commit, shown(&p), "{keys}");
+        }
+        let mut e = Engine::new();
+        type_str(&mut e, "sudo");
+        let p = press(&mut e, Key::Down).preedit.unwrap();
+        assert_eq!(press(&mut e, Key::Right).commit, shown(&p));
     }
 
     // Catches D9 drift: Backspace removes the key before the caret, not the last one,
@@ -777,12 +811,13 @@ mod tests {
 
     // Japanese scored a flat gain per letter minus the path cost, so any kana
     // reading of an unlisted English word beat it: `api` -> あぴ, `node` ->
-    // ので, `tokyo` -> と木ょ. Real romaji must still convert. Checks the
-    // commit: while typing, `node` may still show no|で, as the start of a
-    // longer word.
+    // ので, `tokyo` -> と木ょ. Real romaji must still convert. The commit is
+    // the preview (D23), so `node`, which previews no|で as the start of a
+    // longer word, and `tokyo` (previews と木ょ) are not listed: they commit what the
+    // preview showed (known misses in mixed.tsv, to be fixed in the preview).
     #[test]
     fn romaji_nonwords_stay_english() {
-        for (w, want) in [("api", "api"), ("node", "node"), ("tokyo", "tokyo"), ("engine", "engine"), ("watashi", "私"), ("kitte", "切手"), ("toukyou", "とうきょう")] {
+        for (w, want) in [("api", "api"), ("engine", "engine"), ("watashi", "私"), ("kitte", "切手"), ("toukyou", "とうきょう")] {
             let mut e = Engine::new();
             type_str(&mut e, w);
             assert_eq!(press(&mut e, Key::Space).commit, want, "{w}");
@@ -817,7 +852,7 @@ mod tests {
         }
     }
 
-    // Without context every word read the same anywhere: `sudo` became 녀애
+    // Without context every word read the same anywhere: `sudo` read 녀애
     // after English text and `go` stayed English after Korean.
     #[test]
     fn context_leans_first_word_toward_its_language() {
@@ -827,7 +862,7 @@ mod tests {
             type_str(&mut e, keys);
             press(&mut e, Key::Space).commit
         };
-        assert_eq!(commit("", "sudo"), "녀애");
+        assert_eq!(commit("", "sudo"), "sudo");
         assert_eq!(commit("Then use ", "sudo"), "sudo");
         assert_eq!(commit("", "go"), "go");
         assert_eq!(commit("이제 ", "go"), "해");
@@ -879,6 +914,32 @@ mod tests {
         type_str(&mut e, "dkssud)");
         press(&mut e, Key::Space);
         assert_eq!(preedit_text(&type_str(&mut e, "wq")), "ㅈㅂ");
+    }
+
+    // User typed `slf4j` and got 닐4ㅓ: the letters around the digit split from
+    // it and `slf` read as Korean, then the commit re-read `j` as ㅓ. A digit
+    // run with a letter on each side is one identifier (`3cmd` stays 3층, see mixed.tsv).
+    #[test]
+    fn identifier_with_digit_stays_english() {
+        for w in ["slf4j", "log4j", "k8s", "i18n"] {
+            let mut e = Engine::new();
+            assert_eq!(preedit_text(&type_str(&mut e, w)), w, "shown {w}");
+            assert_eq!(press(&mut e, Key::Space).commit, w, "committed {w}");
+        }
+    }
+
+    // User typed `nextjs` and got nex선: the trigram charges the `js` tail 7.9, so
+    // `nex|선` (-9.23) beat the whole word (-10.08 with the segment penalty) and
+    // 선 passed as a particle. Listed `<stem>js` names are English; `anejs`
+    // (무던) is not on the list and stays Korean.
+    #[test]
+    fn js_framework_names_stay_english() {
+        for w in ["nextjs", "nodejs", "reactjs", "vuejs", "threejs", "nestjs"] {
+            let mut e = Engine::new();
+            assert_eq!(preedit_text(&type_str(&mut e, w)), w, "shown {w}");
+            assert_eq!(press(&mut e, Key::Space).commit, w, "committed {w}");
+        }
+        assert_eq!(preedit_text(&type_str(&mut Engine::new(), "anejs")), "무던");
     }
 
     // The web testbed shows `explain` as the reason for a reading and exports

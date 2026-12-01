@@ -128,9 +128,44 @@ fn keep_best(best: &mut Vec<Node>, node: Node) {
 }
 
 /// True when a span starting at `at` would cut a run of letters, i.e. split
-/// what is typed as one word.
+/// what is typed as one word, or cut an identifier with digits in its middle
+/// (`slf4j`, `k8s`: letters on both sides of a digit run, see `in_identifier`).
 pub fn mid_word(strokes: &[Stroke], at: usize) -> bool {
-    at > 0 && strokes[at - 1].ch.is_ascii_lowercase() && strokes[at].ch.is_ascii_lowercase()
+    if at == 0 {
+        return false;
+    }
+    let (a, b) = (strokes[at - 1].ch, strokes[at].ch);
+    (a.is_ascii_lowercase() && b.is_ascii_lowercase()) || identifier_boundary(strokes, at)
+}
+
+/// True when the boundary at `at` cuts an identifier with a digit inside.
+pub fn identifier_boundary(strokes: &[Stroke], at: usize) -> bool {
+    at > 0 && strokes[at - 1].ch.is_ascii_alphanumeric() && strokes[at].ch.is_ascii_alphanumeric() && in_identifier(strokes, at)
+}
+
+/// True when the strokes hold a digit run with a lowercase letter directly
+/// before and after it.
+pub fn identifier_inside(strokes: &[Stroke]) -> bool {
+    (1..strokes.len()).any(|at| strokes[at - 1].ch.is_ascii_lowercase() && strokes[at].ch.is_ascii_digit() && in_identifier(strokes, at))
+}
+
+/// True when the boundary at `at` touches a digit run with a lowercase letter
+/// directly before and after it. `3cmd` (digit first) and `0.1mm` (a dot
+/// before the digit) are not, so a number followed by a word still splits.
+fn in_identifier(strokes: &[Stroke], at: usize) -> bool {
+    let digit = |i: usize| strokes[i].ch.is_ascii_digit();
+    if !digit(at - 1) && !digit(at) {
+        return false;
+    }
+    let mut lo = if digit(at) { at } else { at - 1 };
+    while lo > 0 && digit(lo - 1) {
+        lo -= 1;
+    }
+    let mut hi = lo;
+    while hi < strokes.len() && digit(hi) {
+        hi += 1;
+    }
+    lo > 0 && hi < strokes.len() && strokes[lo - 1].ch.is_ascii_lowercase() && strokes[hi].ch.is_ascii_lowercase()
 }
 
 impl Lattice {
@@ -167,6 +202,7 @@ impl Lattice {
                 let span = &strokes[start..end];
                 let cands = candidates(span, interpreters, scorer);
                 let mid = mid_word(strokes, start);
+                let ident = identifier_boundary(strokes, start);
                 for (i, (cand, score, _)) in cands.iter().enumerate() {
                     // Only each language's best candidate can start a best path.
                     if cands[..i].iter().any(|(c, _, _)| c.lang == cand.lang) {
@@ -175,6 +211,7 @@ impl Lattice {
                     let unfinished = scorer.unfinished_bonus(span, cand);
                     for prev in &self.nodes[start] {
                         let switch = match prev.lang {
+                            Some(p) if ident => scorer.identifier_switch_penalty(p, span, cand),
                             Some(p) if mid => scorer.mid_word_switch_penalty(p, span, cand),
                             Some(_) => 0.0,
                             None => self.context.switch(scorer, cand),
