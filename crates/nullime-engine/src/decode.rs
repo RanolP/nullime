@@ -78,9 +78,9 @@ struct Node {
 /// Each position keeps the best path per last-span language, because the
 /// cost of the next span depends on the language it switches from.
 pub struct Lattice {
-    /// Language of the text before the first stroke (`Engine::set_context`);
-    /// the first span pays `Scorer::context_switch_penalty` against it.
-    pub context: Option<Lang>,
+    /// The text before the first stroke (`Engine::set_context`); the first
+    /// span pays `context_switch` against it.
+    pub context: Context,
     /// `nodes[j]` holds the best paths covering `strokes[..j]`, at most one
     /// per language; `nodes[0]` is the empty path.
     nodes: Vec<Vec<Node>>,
@@ -90,9 +90,30 @@ pub struct Lattice {
     open: Vec<Vec<Node>>,
 }
 
+/// What the text before the cursor says about the next word.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Context {
+    /// Language of its last letter.
+    pub lang: Option<Lang>,
+    /// It ends in ASCII punctuation, so the next word is attached to a symbol
+    /// (vim `:wq`, `./configure`); `lang` is then beside the point.
+    pub symbol: bool,
+}
+
+impl Context {
+    /// What a composition's first span `next` pays for starting here.
+    pub fn switch(self, scorer: &dyn Scorer, next: &Candidate) -> f32 {
+        if self.symbol {
+            scorer.symbol_switch_penalty(next)
+        } else {
+            self.lang.map_or(0.0, |c| scorer.context_switch_penalty(c, next))
+        }
+    }
+}
+
 impl Default for Lattice {
     fn default() -> Self {
-        Lattice::new(None)
+        Lattice::new(Context::default())
     }
 }
 
@@ -113,7 +134,7 @@ pub fn mid_word(strokes: &[Stroke], at: usize) -> bool {
 }
 
 impl Lattice {
-    pub fn new(context: Option<Lang>) -> Self {
+    pub fn new(context: Context) -> Self {
         let empty = || Node { best: 0.0, start: 0, candidates: Vec::new(), lang: None, prev: None };
         Lattice { context, nodes: vec![vec![empty()]], open: vec![vec![empty()]] }
     }
@@ -156,7 +177,7 @@ impl Lattice {
                         let switch = match prev.lang {
                             Some(p) if mid => scorer.mid_word_switch_penalty(p, span, cand),
                             Some(_) => 0.0,
-                            None => self.context.map_or(0.0, |c| scorer.context_switch_penalty(c, cand)),
+                            None => self.context.switch(scorer, cand),
                         };
                         let total = prev.best + score - scorer.segment_penalty() - switch;
                         let beats = |best: &[Node], total: f32| {

@@ -38,6 +38,10 @@ kanji	漢字	感じ
 watashihanihonjindesu	私は日本人です
 kyouhaiitenkidesune	今日はいい天気ですね
 kinouhatomodachitoeigawomimashita	昨日は友達と映画を見ました
+ki-bo-do	キーボード
+ko-hi-	コーヒー
+su-pa-	スーパー
+ra-men	ラーメン
 ## en+ko-particle
 Rustfmf	Rust를
 Pythondms	Python은
@@ -63,6 +67,14 @@ Rustwobenkyoushiteimasu	Rustを勉強しています
 GitHubnipushshimashita	GitHubにpushしました
 ## ko+ja
 dkssud konnichiha	안녕 こんにちは
+## symbol
+:q	:q
+:wq	:wq
+:w	:w
+dlwp :q	이제 :q
+./configure	./configure
+"dkssud"	"안녕"
+(dlwp)	(이제)
 ## context
 dlwp go	이제 해
 lets go	lets go

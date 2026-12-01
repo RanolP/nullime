@@ -97,7 +97,9 @@ fn kana(reading: &str, closed: bool) -> f32 {
     let mut cost = 0u32;
     let mut prev = None;
     let end = closed.then_some(None);
-    for c in reading.chars().map(|c| (c as u32).checked_sub(KANA_FIRST).filter(|&i| (i as usize) < KANA_BOUNDARY)).chain(end) {
+    // ー is skipped: it repeats the vowel before it and the bigram table
+    // covers ぁ..ん only, so scoring it as "other" would cut き-ぼ in two words.
+    for c in reading.chars().filter(|&c| c != 'ー').map(|c| (c as u32).checked_sub(KANA_FIRST).filter(|&i| (i as usize) < KANA_BOUNDARY)).chain(end) {
         match (prev, c) {
             (None, None) => {}
             (p, c) => cost += JA_BIGRAM[p.map_or(KANA_BOUNDARY, |p| p as usize) * KANA_SYMBOLS + c.map_or(KANA_BOUNDARY, |c| c as usize)] as u32,

@@ -1,0 +1,15 @@
+[package]
+name = "nullime-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["staticlib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+nullime-engine = { path = "../nullime-engine" }
+uniffi = { version = "0.33", features = ["cli"] }

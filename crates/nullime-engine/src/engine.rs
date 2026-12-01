@@ -1,6 +1,6 @@
 //! Per-key state machine (docs/architecture.md "키별 동작").
 
-use crate::decode::{self, Lattice};
+use crate::decode::{self, Context, Lattice};
 use crate::english::EnglishInterpreter;
 use crate::hangul::HangulInterpreter;
 use crate::ja_asset::JaAsset;
@@ -77,9 +77,10 @@ pub struct Engine {
     lattice_from: usize,
     interpreters: Vec<Box<dyn Interpreter>>,
     scorer: Box<dyn Scorer>,
-    /// Language of the text before the cursor (`set_context`); the next
+    /// The text before the cursor (`set_context`, the engine's own commits and
+    /// the punctuation it passed to the app); the next
     /// composition starts its lattice with it.
-    context: Option<Lang>,
+    context: Context,
 }
 
 impl Default for Engine {
@@ -122,7 +123,7 @@ impl Engine {
             lattice_from: 0,
             interpreters,
             scorer,
-            context: None,
+            context: Context::default(),
         }
     }
 
@@ -133,7 +134,7 @@ impl Engine {
     /// when the cursor moves or the app's text changes; a composition in
     /// progress keeps the context it started with.
     pub fn set_context(&mut self, before_cursor: &str) {
-        self.context = text_lang(before_cursor);
+        self.context = text_context(before_cursor);
     }
 
     pub fn key(&mut self, ev: KeyEvent) -> Response {
@@ -145,7 +146,12 @@ impl Engine {
             Key::Char(ch) => match normalize(ch, ev.shift) {
                 // Digits and punctuation only join a composition already
                 // under way (D13); alone they go straight to the app.
-                Some(_) if !composing && !ch.is_ascii_alphabetic() => pass(),
+                Some(_) if !composing && !ch.is_ascii_alphabetic() => {
+                    // The app now holds this character: a symbol attaches the
+                    // next word to it (`:q`), a digit does not.
+                    self.context.symbol = ch.is_ascii_punctuation();
+                    pass()
+                }
                 Some(stroke) => {
                     self.edit_at(self.caret);
                     self.strokes.insert(self.caret, stroke);
@@ -155,7 +161,13 @@ impl Engine {
                 }
                 None => self.finish(),
             },
-            Key::Space | Key::Enter | Key::Other => self.finish(),
+            Key::Space | Key::Enter => {
+                // The space or newline follows the commit, so no symbol is attached.
+                let r = self.finish();
+                self.context.symbol = false;
+                r
+            }
+            Key::Other => self.finish(),
             _ if !composing => pass(),
             Key::Backspace => {
                 // D9: cancels the keystroke just before the caret.
@@ -179,7 +191,12 @@ impl Engine {
                 self.composing_response()
             }
             Key::Right => {
-                self.caret = (self.caret + 1).min(self.strokes.len());
+                // Right at the end leaves the composition, like reset(); the
+                // key stays consumed so the app caret does not move on.
+                if self.caret == self.strokes.len() {
+                    return Response { handled: true, ..self.finish() };
+                }
+                self.caret += 1;
                 self.composing_response()
             }
             Key::Up | Key::Down => {
@@ -214,7 +231,7 @@ impl Engine {
                 // first segment pays one against the context instead.
                 let prev = (k > 0 && seg.start != self.lattice_from && decode::mid_word(&self.strokes, seg.start))
                     .then(|| self.segs[k - 1].candidates[self.segs[k - 1].selected].lang);
-                let context = if k == 0 { self.lattice.context } else { None };
+                let context = if k == 0 { Some(self.lattice.context) } else { None };
                 let open = !seg.pinned && seg.end == self.strokes.len();
                 let candidates = seg
                     .candidates
@@ -228,7 +245,7 @@ impl Engine {
                         };
                         let switch = match (prev, context) {
                             (Some(p), _) => scorer.mid_word_switch_penalty(p, strokes, c),
-                            (None, Some(ctx)) => scorer.context_switch_penalty(ctx, c),
+                            (None, Some(ctx)) => ctx.switch(scorer, c),
                             (None, None) => 0.0,
                         };
                         let unfinished = if open { scorer.unfinished_bonus(strokes, c) } else { 0.0 };
@@ -261,7 +278,10 @@ impl Engine {
             self.redecode(false);
         }
         let commit: String = self.segments(None).iter().map(|s| s.text.as_str()).collect();
-        self.context = text_lang(&commit).or(self.context);
+        if !commit.is_empty() {
+            let c = text_context(&commit);
+            self.context = Context { lang: c.lang.or(self.context.lang), symbol: c.symbol };
+        }
         self.strokes.clear();
         self.segs.clear();
         self.caret = 0;
@@ -278,7 +298,7 @@ impl Engine {
         let from = self.segs.last().map_or(0, |s| s.end);
         // A new composition starts its lattice from the context it begins in.
         if from != self.lattice_from || self.lattice.is_empty() {
-            self.lattice = Lattice::new(if from == 0 { self.context } else { None });
+            self.lattice = Lattice::new(if from == 0 { self.context } else { Context::default() });
             self.lattice_from = from;
         }
         let tail = &self.strokes[from..];
@@ -371,6 +391,10 @@ fn text_lang(text: &str) -> Option<Lang> {
         '\u{3041}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}' => Some(Lang::Ja),
         _ => None,
     })
+}
+
+fn text_context(text: &str) -> Context {
+    Context { lang: text_lang(text), symbol: text.chars().next_back().is_some_and(|c| c.is_ascii_punctuation()) }
 }
 
 fn pass() -> Response {
@@ -489,7 +513,8 @@ mod tests {
     #[test]
     fn idle_digit_and_punctuation_pass_through() {
         let mut e = Engine::new();
-        for b in [b'0', b'.', b'-'] {
+        // Ends in a digit: a symbol before the word would lean it English.
+        for b in [b'-', b'.', b'0'] {
             let r = e.key(KeyEvent::new(Key::Char(b)));
             assert_eq!(r, Response { handled: false, commit: String::new(), preedit: None });
         }
@@ -581,23 +606,41 @@ mod tests {
         assert!(!r.commit.contains("tana"), "commit is converted text, not raw: {}", r.commit);
     }
 
-    // Catches the caret running off either end (D8: arrows stop).
+    // Catches the caret running off the left end (D8), and Right at the right
+    // end stepping the app caret instead of ending the composition.
     #[test]
-    fn arrows_stop_at_both_ends() {
+    fn left_stops_at_start_and_right_at_end_commits() {
         let mut e = Engine::new();
         type_str(&mut e, "dkssud");
-        let r = press(&mut e, Key::Right);
-        assert!(r.handled && r.preedit.unwrap().expanded.is_none());
         for _ in 0..10 {
             press(&mut e, Key::Left);
         }
         assert_eq!(e.caret, 0);
         let p = press(&mut e, Key::Left).preedit.unwrap();
         assert_eq!((p.cursor, p.expanded), (0, Some(0)));
-        for _ in 0..10 {
-            press(&mut e, Key::Right);
+        for _ in 0..6 {
+            let r = press(&mut e, Key::Right);
+            assert!(r.handled && r.commit.is_empty() && r.preedit.is_some());
         }
         assert_eq!(e.caret, 6);
+        let r = press(&mut e, Key::Right);
+        assert_eq!(r, Response { handled: true, commit: "안녕".into(), preedit: None });
+        assert!(e.strokes.is_empty());
+        // Idle again: Right goes to the app.
+        assert!(!press(&mut e, Key::Right).handled);
+    }
+
+    // Catches Right at the end committing the last word as still unfinished:
+    // it must equal reset() (`sudo` reads 녀애 when finished, sudo while typed).
+    #[test]
+    fn right_at_end_commits_like_reset() {
+        for keys in ["sudo", "tokyo", "Rustfmf", "dkssud"] {
+            let (mut a, mut b) = (Engine::new(), Engine::new());
+            type_str(&mut a, keys);
+            type_str(&mut b, keys);
+            let (r, want) = (press(&mut a, Key::Right), b.reset());
+            assert_eq!((r.handled, r.commit, r.preedit), (true, want.commit, None), "{keys}");
+        }
     }
 
     // Catches D9 drift: Backspace removes the key before the caret, not the last one,
@@ -803,6 +846,39 @@ mod tests {
         assert_eq!((first[0].text.as_str(), first[0].switch), ("해", 0.0));
         assert!(first.iter().any(|c| c.text == "go" && c.switch > 0.0));
         assert_eq!(press(&mut e, Key::Space).commit, "해");
+    }
+
+    // vim `:q` showed `:ㅂ`: the idle `:` went to the app and the next letters
+    // began a composition with no English lean. A symbol before the word
+    // attaches it (`:wq`, `./configure`); a space or digit detaches it.
+    #[test]
+    fn word_after_ascii_symbol_leans_english() {
+        for (before, keys, shown) in [(":", "q", "q"), (":", "wq", "wq"), ("", "dkssud", "안녕")] {
+            let mut e = Engine::new();
+            for b in before.bytes() {
+                assert!(!press(&mut e, Key::Char(b)).handled, "idle punctuation goes to the app (D13)");
+            }
+            assert_eq!(preedit_text(&type_str(&mut e, keys)), shown, "{before}{keys}");
+        }
+        let mut e = Engine::new();
+        type_str(&mut e, ":");
+        assert_eq!(preedit_text(&press(&mut e, Key::Char(b'q'))), "q");
+        let mut e = Engine::new();
+        e.set_context("vim ./");
+        assert_eq!(preedit_text(&type_str(&mut e, "wq")), "wq");
+        // Space and digits detach the word from the symbol.
+        for before in [": ", ":1"] {
+            let mut e = Engine::new();
+            for b in before.bytes() {
+                press(&mut e, if b == b' ' { Key::Space } else { Key::Char(b) });
+            }
+            assert_eq!(preedit_text(&type_str(&mut e, "wq")), "ㅈㅂ", "{before:?}");
+        }
+        // The engine's own commit of a word ending in a symbol counts, until a space.
+        let mut e = Engine::new();
+        type_str(&mut e, "dkssud)");
+        press(&mut e, Key::Space);
+        assert_eq!(preedit_text(&type_str(&mut e, "wq")), "ㅈㅂ");
     }
 
     // The web testbed shows `explain` as the reason for a reading and exports

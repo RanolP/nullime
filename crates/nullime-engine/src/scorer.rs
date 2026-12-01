@@ -22,6 +22,13 @@ pub trait Scorer {
     fn context_switch_penalty(&self, _context: Lang, _next: &Candidate) -> f32 {
         0.0
     }
+    /// Subtracted from a composition's first segment when the text before the
+    /// cursor ends in ASCII punctuation, which attaches the word to a symbol
+    /// (`:wq`, `./configure`); replaces `context_switch_penalty` then.
+    /// The default is 0.
+    fn symbol_switch_penalty(&self, _next: &Candidate) -> f32 {
+        0.0
+    }
     /// Added to `score` when the span ends at the last keystroke and that is a
     /// letter, so the word may still go on: how much likelier the candidate
     /// is as the start of a word than as a whole one. Scoring the word being
@@ -112,6 +119,9 @@ const KO_NON_PARTICLE: f32 = 0.001;
 // Charged when a composition's first segment is in another language than the
 // text before the cursor (`Engine::set_context`).
 const CONTEXT_SWITCH: f32 = 3.0;
+// Charged when a composition's first segment is not English and the text
+// before the cursor ends in ASCII punctuation (`:q`, `./configure`).
+const SYMBOL_SWITCH: f32 = 7.0;
 // Added to a word of english::CLI_WORDS as the first segment after English
 // text. Must beat the 두벌식 reading less CONTEXT_SWITCH: `cmd` trails 층 by
 // 11.1, so below 8.1 `open cmd` -> open 층.
@@ -161,7 +171,9 @@ impl BaselineScorer {
         let reading = romaji::to_hiragana(&romaji).iter().map(|r| lm::ja_reading(r)).fold(f32::MIN, f32::max);
         [
             ("lm", reading),
-            ("random_keys", RANDOM_KEY * letters),
+            // A `-` read as ー (D22) is a key the reading explains too; the
+            // other languages leave it literal at 0.
+            ("random_keys", RANDOM_KEY * (letters + long_marks(strokes))),
             ("prior", JA_PRIOR),
             ("dictionary", (JA_COST_PER_LETTER * letters - cost as f32).max(0.0) / JA_COST_SCALE),
         ]
@@ -195,6 +207,11 @@ impl BaselineScorer {
 
 fn letters(strokes: &[Stroke]) -> f32 {
     strokes.iter().filter(|s| s.ch.is_ascii_lowercase()).count() as f32
+}
+
+/// `-` strokes right after a vowel key: what romaji reads as ー.
+fn long_marks(strokes: &[Stroke]) -> f32 {
+    strokes.windows(2).filter(|w| w[1].ch == b'-' && matches!(w[0].ch, b'a' | b'i' | b'u' | b'e' | b'o')).count() as f32
 }
 
 /// Wholly 2+ identical lone jamo.
@@ -261,6 +278,14 @@ impl Scorer for BaselineScorer {
             (Lang::Ko, Lang::Ko) if is_jamo_run(&next.text) => KO_JAMO_RUN - KO_LONE_JAMO * next.text.chars().count() as f32,
             (Lang::Ko, Lang::Ko) | (Lang::Ja, Lang::Ja) => 0.0,
             _ => MID_WORD_SWITCH,
+        }
+    }
+
+    fn symbol_switch_penalty(&self, next: &Candidate) -> f32 {
+        if next.lang == Lang::En {
+            0.0
+        } else {
+            SYMBOL_SWITCH
         }
     }
 

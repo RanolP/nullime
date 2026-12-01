@@ -10,10 +10,13 @@ crates/nullime-engine      순수 Rust 엔진. 플랫폼 코드 없음.
 crates/nullime-wasm        wasm-bindgen 바인딩. 웹 데모가 쓴다.
 web/                       웹 데모. 정적 HTML + wasm-bindgen 산출물
 platform/windows           TSF 텍스트 서비스 DLL (Rust, `windows` 크레이트). 엔진 크레이트를 직접 쓴다.
+crates/nullime-ffi         UniFFI 바인딩(proc-macro). macOS 입력기가 쓴다.
+platform/macos             InputMethodKit 입력기 NullIME.app의 Swift 소스와 Info.plist. Cargo 크레이트가 아니다.
+scripts/build-macos.sh     cargo + swiftc로 target/macos/NullIME.app을 만든다.
 tools/nullime-dict         일본어 사전 애셋 변환기와 정확도·지연 측정 도구. 배포물에 들어가지 않는다.
 ```
 
-macOS(InputMethodKit 입력기)는 지금 만들지 않는다 (D14). 나중에 UniFFI 바인딩으로 이식한다.
+macOS 입력기(InputMethodKit)는 UniFFI 바인딩으로 엔진을 쓴다 (D21). 아래 "macOS".
 
 ## 키 모델
 
@@ -60,14 +63,14 @@ serde로 내보낼 때 `cost`가 `None`이면 필드를 생략한다.
 - `Char`: 키 입력열에 추가하고 다시 해석한다 (D4). `handled = true`.
 - `Space`, `Enter`: 조합 중이면 마지막 칸을 끝난 단어로 다시 고른 뒤(아래 "해석") 각 칸의 선택 후보를 이어 붙여 `commit`으로 내고 `handled = false` (D5: 키 자체는 앱이 받는다). 조합 중이 아니면 `handled = false`.
 - `Backspace`: 조합 중이면 마지막 키 입력을 취소한다 (D9). 비면 조합을 끝낸다. 조합 중이 아니면 `handled = false` (D10).
-- `Left`/`Right`: 조합 중이면 `focused` 이동 (D8). 아니면 `handled = false`.
+- `Left`/`Right`: 조합 중이면 `focused` 이동 (D8). 아니면 `handled = false`. 캐럿이 맨 끝일 때의 `Right`는 조합을 끝낸다(아래).
 - `Up`/`Down`: 조합 중이면 포커스된 칸의 `selected` 이동 (D8). 아니면 `handled = false`.
 - `Other` 또는 `modifier = true`: 조합 중이면 확정 텍스트를 내고 `handled = false`.
 
 구현에서 정한 세부 (엔진 구현 시 추가):
 
 - `Char`로 대문자 `A`-`Z`가 오면 소문자 + `shift = true`로 바꿔 받는다.
-- `Left`/`Right`는 양 끝에서 멈춘다. 칸이 하나여도 조합 중이면 `handled = true`다 (앱 커서가 움직이지 않게).
+- `Left`는 왼쪽 끝에서 멈춘다. 칸이 하나여도 조합 중이면 `handled = true`다 (앱 커서가 움직이지 않게). 캐럿이 오른쪽 끝일 때의 `Right`는 `reset()`처럼 확정한다(마지막 칸을 끝난 단어로 다시 고른 뒤 `commit`). 응답은 `handled = true`, `preedit = None`이다. 키를 먹으므로 앱 커서는 확정 텍스트 뒤에 그대로 있다.
 - `Up`/`Down`은 후보 목록의 끝에서 반대쪽 끝으로 돌아간다. `Down`이 다음 후보다.
 - 백스페이스로 조합이 비면 `Response { handled: true, commit: "", preedit: None }`이다.
 - `reset()`의 응답은 `handled = false`이고 `commit`에 확정 텍스트를 담는다. 조합 중이 아니면 `commit`은 빈 문자열이다.
@@ -90,6 +93,7 @@ serde로 내보낼 때 `cost`가 `None`이면 필드를 생략한다.
   - lattice는 위치마다 끝난 단어로 본 최고 경로(`nodes`)와, 마지막 칸만 치는 중으로 본 최고 경로(`open`)를 언어별로 둔다. `open` 경로도 그 앞은 `nodes`를 따른다.
   - `mixed.tsv`에서 앞서 친 키의 언어를 바꾼 키는 551개 중 147개(표본 사전)·155개(Mozc)에서 100개·102개로 줄었고, 정확도는 그대로다(Mozc 49/54). 남은 것은 주로 끝에 남은 로마자 자음이다 (`私はh`가 `私は|h` 영어 칸이 된다).
 - 문맥: `Engine::set_context(커서 앞 텍스트)`가 그 텍스트의 마지막 글자의 언어(라틴 문자 En, 한글 Ko, 가나·한자 Ja)를 기억한다. 다음 조합의 첫 칸이 그 언어와 다르면 `Scorer::context_switch_penalty`를 뺀다(`BaselineScorer`는 3). 엔진은 자기가 확정한 텍스트로 문맥을 갱신한다. 조합 중에는 시작할 때의 문맥을 쓴다. 그래서 `sudo`는 영어 뒤에서 `sudo`, `go`는 한국어 뒤에서 `해`가 된다. 웹 데모는 조합을 시작하는 키마다 캐럿 앞 텍스트를 넘기고, Windows는 문서 포커스가 바뀌면 문맥을 비운다. 벌점이 4 이상이면 `npm install gndp`의 `후에`가 `gn에`로 무너진다.
+  - 기호 뒤 단어: 커서 바로 앞이 ASCII 문장부호(공백·숫자·문자가 아닌 것)면 다음 단어는 기호에 붙은 단어로 본다(vim `:wq`, `./configure`, `--force`). 이때 문맥의 언어는 쓰지 않고, 첫 칸이 영어가 아니면 `Scorer::symbol_switch_penalty`를 뺀다(`BaselineScorer`는 7). 엔진은 빈 상태에서 앱에 넘긴 문자(D13)로도 문맥을 갱신한다: 문장부호면 기호 문맥이 되고 숫자는 기호 문맥을 푼다. 스페이스·엔터는 빈 상태든 조합 중이든 기호 문맥을 푼다. 조합 중이면 먼저 확정 텍스트의 문맥을 만든다(공백이 뒤따르므로). 이것이 없으면 `:`가 앱으로 간 뒤 `q`가 `ㅂ`으로 시작해 `:q`가 `:ㅂ`로 보였다. 7은 `:wq`의 조합 창이 영어로 보이는 최소값이다(한국어 칸 대 영어 칸의 우위: `:q` 2.0, `:w` 1.1, `:wq` 6.8(조합 창) / 1.5(확정)). 위쪽 한계는 가드 `"dkssud"`(한국어 우위 18.3 + 4)와 `(dlwp)`(21.8 + 4)로 22 근처다. `mixed.tsv`의 `## symbol` 그룹이 이 둘을 잰다.
   - 셸 명령어: 영어 문맥 뒤 첫 칸이 `english::CLI_WORDS`(`cmd`, `rm`, `dir`, `cp`, `du` 같은 명령어와 인자, 대소문자 무시)와 같은 영어 후보면 벌점 대신 10을 더 준다(값이 음수인 벌점). 글자 trigram은 이 단어들을 아무 키나 친 것으로 보아 두벌식 읽기(`층`, `그`, `약`, `체`, `여`)가 이긴다. `cmd`는 `층`보다 11.1 낮아서 8.1보다 작으면 `open cmd`가 `open 층`이 된다. 문맥이 없거나 한국어면 주지 않으므로 `아파트 cmd`는 `아파트 층`이다.
 - 해석은 점진적이다 (`decode::Lattice`). 위치 j까지의 최고 경로는 `keys[..j]`에만 달려 있으므로, 키 하나를 더하면 그 키에서 끝나는 구간(최대 32개)만 계산하고 백스페이스는 마지막 노드를 버린다. 고정 칸이 바뀌어 다시 해석할 시작점이 달라지면 그 뒤를 새로 계산한다. 결과는 매번 처음부터 해석한 것과 같다.
 - 어떤 해석기도 읽지 못한 구간은 키를 입력한 그대로(`En`) 낮은 점수(키당 -10)의 후보 하나로 둔다. 그래서 모든 칸은 후보가 하나 이상이다.
@@ -101,7 +105,7 @@ serde로 내보낼 때 `cost`가 `None`이면 필드를 생략한다.
 - 한국어: 음절마다 ln P(음절)의 합 + 키 수 × ln 26. P는 KS X 1001 완성형 2350자에 대한 음절 unigram이다 (`lm::ko_syllable`). 2350자 밖의 음절은 -15, 음절이 되지 못한 낱자모는 -12다. 한국어 단어 사전은 없다.
 - 영어 뒤 한국어 조사: P_조사는 조사 문자열 전체의 unigram이다 (`lm::ko_particle`). 조사 둘이 이어진 것(`에서는` = `에서` + `는`)은 두 확률의 곱이다. 칸 끝의 숫자·구두점(ASCII)은 떼고 찾는다. 낱자모는 떼지 않으므로 `도ㅑㅜㅇ`은 조사가 아니다.
 - 영어: 영문자 덩어리마다 ln P(단어) + 글자 수 × ln 26. P는 a-z와 단어 경계 27기호의 글자 trigram이다 (`lm::en_word`, 앞에 경계 둘, 뒤에 경계 하나). 대소문자는 무시한다. 숫자·구두점은 0점이다. 단어 목록 `english::SAMPLE_WORDS`에 든 단어는 3을 더 받는다.
-- 일본어: 가장 그럴듯한 히라가나 읽기의 ln P + 키 수 × ln 26 + 사전 증거 - 6. P는 ぁ..ん 83자와 경계의 가나 bigram이다 (`lm::ja_reading`). 사전 증거는 변환 경로 비용이 키당 1800보다 싼 만큼을 500으로 나눈 값이다. 그보다 비싼 경로는 0이다. 미등록 노드가 섞인 경로가 그렇고, 표본 사전의 짧은 단어도 그렇다(`の`는 두 키에 4300). -6은 일본어 칸이 있으려면 치르는 값이다.
+- 일본어: 가장 그럴듯한 히라가나 읽기의 ln P + 키 수 × ln 26 + 사전 증거 - 6. P는 ぁ..ん 83자와 경계의 가나 bigram이다 (`lm::ja_reading`). 사전 증거는 변환 경로 비용이 키당 1800보다 싼 만큼을 500으로 나눈 값이다. 그보다 비싼 경로는 0이다. 미등록 노드가 섞인 경로가 그렇고, 표본 사전의 짧은 단어도 그렇다(`の`는 두 키에 4300). -6은 일본어 칸이 있으려면 치르는 값이다. 장음(D22): Romaji는 모음 키 바로 뒤의 `-`를 `ー`로 읽는다(`ki-bo-do` → きーぼーど, 사전 읽기에도 `ー`가 있다). 가나 bigram은 `ー`를 건너뛴다(표가 ぁ..ん뿐이고, 경계로 치면 `きーぼ`가 두 단어로 갈린다). `ー`로 읽은 `-`는 일본어 칸의 키 수 × ln 26에 하나로 센다(안 세면 `ko-hi-`가 영어 `ko-hi-`에 1.3 진다: 일본어 -3.10, 영어 -1.84. 세면 3.4 대 -1.84). 영어·한국어 읽기에서 `-`는 그대로다.
 - 가나 bigram만으로는 언어를 가르지 못한다. ln P_가나 - ln P_영어는 `kitte`가 0.3이고 `tokyo`(ときょ)가 5.9다. 그래서 사전 단어인 `kitte`(경로 비용: 표본 사전 3700, Mozc 5728)는 사전 증거로 이기고, 사전 단어가 아닌 `tokyo`는 -6에 져서 영어로 남는다. 상수는 194개 표본 단어를 두 사전에서 돌려 맞췄다.
 - 이전 공식 `글자 수 × 1.0 - cost / 2500`에서는 미등록 노드뿐인 읽기도 3~4글자면 영어 trigram보다 점수가 높았다. 그래서 `api` → `あぴ`, `node` → `ので`, Mozc에서 `engine` → `演技値`가 됐다.
 - 남은 문제: Mozc에서 `node`는 여전히 `ので`다. `ので`는 비용 0인 사전 단어이고 경로 비용 3109가 `kitte`(5728)·`sushi`(5586)보다 싸다. 그래서 일본어 점수만으로는 `kitte`를 지키면서 `node`를 영어로 둘 수 없다. `sudo`는 `녀애`(한국어 -0.97)가 영어(-1.47)를 이긴다. 한국어와 영어 사이의 문제다.
@@ -201,7 +205,7 @@ impl Engine {
 
 - 웹: `crates/nullime-wasm`이 wasm-bindgen으로 `Engine`을 JS 클래스로 내보낸다. `Response`는 serde로 JS 객체가 된다. 필드 이름은 Rust 그대로(snake_case)이고, `lang`은 문자열 `"En"`/`"Ko"`/`"Ja"`, `preedit`가 없으면 `null`이다 (`serde_wasm_bindgen::Serializer::json_compatible`). JS 쪽 API는 `new Engine()`, `Engine.withDictionary(bytes)`(`Uint8Array`, 잘못된 파일이면 예외), `engine.dictionaryEntries`(사전 항목 수, 샘플 사전이면 `undefined`), `engine.key(key, ch, shift, modifier)`(key: 0=Other 1=Char 2=Space 3=Enter 4=Backspace 5=Left 6=Right 7=Up 8=Down, ch: key가 1일 때 ASCII 코드), `engine.reset()`, `engine.setContext(text)`(캐럿 앞 텍스트), `engine.explain()`(`Explanation`을 같은 방식으로 JS 객체로)이다. 빌드는 `cargo build --target wasm32-unknown-unknown` 후 `wasm-bindgen --target web`이다.
 - Windows: `platform/windows`가 `nullime-engine`을 Rust 의존성으로 직접 쓴다.
-- macOS(나중, D14): UniFFI로 Swift 바인딩을 만든다.
+- macOS: `crates/nullime-ffi`가 UniFFI proc-macro로 Swift 바인딩을 낸다. 아래 "macOS".
 
 ## Windows
 
@@ -260,6 +264,33 @@ cargo run -p nullime-replay -- <trace.jsonl> [--dict <path>]
 ```
 cargo run -p nullime-replay -- <trace.jsonl> --timeline
 ```
+
+## macOS
+
+`platform/macos`는 InputMethodKit 입력기 `NullIME.app`(번들 ID `dev.ranolp.inputmethod.NullIME`, 연결 이름 `dev.ranolp.inputmethod.NullIME_Connection`)이다. 엔진은 `crates/nullime-ffi`가 UniFFI로 내보낸다. Windows 포트와 같은 동작을 낸다.
+
+- `crates/nullime-ffi`는 `NullEngine`(Mutex로 감싼 `Engine`: `key`, `reset`, `set_context`), `load_dictionary(path)`, `map_keycode(...)`와 `Response`·`KeyEvent`의 미러 타입을 내보낸다. 엔진 크레이트에는 UniFFI를 넣지 않는다.
+- 모듈: `main.swift`(사전 읽기, `IMKServer` 시작), `InputController.swift`(`IMKInputController` 하위 클래스: 키 처리와 `Response` 반영), `CandidatePanel.swift`(후보 창).
+- 키는 글자가 아니라 가상 키 코드(`kVK_ANSI_*`)로 `map_keycode`에 넘겨 US QWERTY 키로 바꾼다. 그래서 OS 자판 배열과 무관하다. 규칙은 Windows 키맵과 같다: 영문자는 소문자 + `shift`, 숫자·문장부호는 Shift가 적용된 문자, Shift·Ctrl·Option·Command·Caps Lock·Fn만 누른 것은 `None`, 모르는 키는 `Key::Other`, `modifier`는 Control, Option, Command 중 하나다.
+- 조합 중이 아니면 수식키 없는 영문자만 엔진에 넘기고 나머지는 앱이 받는다(`false` 반환). 앱으로 가는 수식키 없는 Char·Space·Enter도 엔진에 넘겨 문맥(기호 문맥)을 갱신한다. Space는 확정 텍스트 뒤에 공백을 붙여 `insertText` 한 번으로 넣고 키는 먹는다. Enter 등은 확정한 뒤 `false`를 돌려줘 앱이 키를 받는다 (D5).
+- 조합 창은 `setMarkedText`로 그린다. 칸마다 밑줄을 긋고 포커스된 칸은 굵게 긋는다. 캐럿은 `preedit.cursor`(글자 수)를 UTF-16 오프셋으로 바꾼 값이다. 조합이 시작될 때 `selectedRange` 앞 최대 32 UTF-16 단위를 `set_context`로 넘긴다. 직전 키를 그렇게 엔진에 넘겼고 캐럿이 그 자리(또는 한 칸 뒤)에 있으면 건너뛴다: 앱이 그 키가 들어가기 전 텍스트를 돌려줘 `:q`가 `:ㅂ`로 보였다. 캐럿이 다른 곳이면 클릭으로 옮긴 것이라 앱 텍스트를 다시 읽는다.
+- `commitComposition`과 `deactivateServer`는 `reset()`의 확정 텍스트를 넣고 조합 창과 후보 창을 닫는다.
+- 후보 창은 포커스를 가져가지 않는 `NSPanel`(`.nonactivatingPanel`, 레벨 `.popUpMenu`)이다. `attributes(forCharacterIndex:lineHeightRectangle:)`로 얻은 포커스된 칸의 줄 아래에 뜨고, 9개씩 쪽을 나눠 보여준다.
+- 입력기는 모든 앱이 한 프로세스를 같이 쓴다. 그래서 사전 `nullime-ja.dict`는 시작할 때 `Resources/`에서 한 번 `Vec<u8>`로 읽고(메모리 맵을 쓰지 않는다), 모든 `NullEngine`이 그 `JaAsset`을 공유한다. 없거나 잘못된 파일이면 `NSLog`에 이유를 남기고 샘플 사전으로 동작한다. 사전을 바꾸려면 입력기 프로세스를 다시 시작한다.
+
+### 빌드와 설치
+
+```sh
+scripts/build-macos.sh
+```
+
+산출물은 `target/macos/NullIME.app`이다. 순서는 `cargo build --release -p nullime-ffi`(`aarch64-apple-darwin`, `x86_64-apple-darwin` 타깃이 설치돼 있으면 함께), 같은 크레이트의 `uniffi-bindgen`으로 Swift 바인딩 생성(`target/macos/gen`), `swiftc`로 컴파일·링크, 번들 조립, `codesign`이다. 번들에 넣을 사전은 `NULLIME_DICT`(기본 저장소 루트의 `nullime-ja.dict`)이고 없으면 넣지 않는다. 서명은 `SIGN_IDENTITY`(기본 `-`, ad-hoc)다.
+
+```sh
+scripts/build-macos.sh --install
+```
+
+`--install`은 실행 중인 NullIME을 끝내고 `~/Library/Input Methods/NullIME.app`으로 복사한다. 입력 소스를 처음 켜려면 로그아웃했다가 다시 들어와야 할 수 있다. 시스템 설정 > 키보드 > 입력 소스 > 편집 > + 에서 한국어(또는 목록의 NullIME)를 골라 추가한다. 입력 소스 언어 태그는 `ko`다. 문자 집합은 Latn, Hang, Hira, Kana, Hani다.
 
 ## 웹 데모
 

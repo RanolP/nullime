@@ -55,6 +55,12 @@ fn tokens_at(s: &[u8], i: usize) -> Vec<(usize, &'static str)> {
         .map(|&(r, k)| (r.len(), k))
         .collect();
     let c = rest[0];
+    // D22: `-` right after a kana that ends in a vowel is the long vowel.
+    // `xtu`/`xtsu` end in a vowel letter but read っ.
+    if c == b'-' && i > 0 && is_vowel(s[i - 1]) && !s[..i].ends_with(b"xtu") && !s[..i].ends_with(b"xtsu") {
+        out.push((1, "ー"));
+        return out;
+    }
     if !c.is_ascii_lowercase() {
         out.push((1, literal(c)));
         return out;
@@ -228,6 +234,16 @@ mod tests {
     #[test]
     fn katakana() {
         assert_eq!(to_katakana("きって"), "キッテ");
+    }
+
+    // Catches D22: `-` after a vowel is ー, anywhere else it stays literal (D13).
+    #[test]
+    fn long_vowel_mark() {
+        assert_eq!(to_hiragana("ki-bo-do")[0], "きーぼーど");
+        assert_eq!(to_hiragana("ra-men")[0], "らーめん");
+        assert_eq!(to_hiragana("n-")[0], "ん-");
+        assert_eq!(to_hiragana("ka-n")[0], "かーん");
+        assert!(to_hiragana("-ka").iter().all(|r| r.starts_with('-')));
     }
 
     // Catches D13 regressions: digits/punctuation pass through romaji literally.

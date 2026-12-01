@@ -72,6 +72,10 @@ fn type_line(asset: &JaAsset, keys: &str) -> (String, String) {
         let key = if b == b' ' { Key::Space } else { Key::Char(b) };
         let r = engine.key(KeyEvent::new(key));
         text += &r.commit;
+        // An idle punctuation or digit key goes to the app untouched (D13).
+        if key != Key::Space && !r.handled && r.commit.is_empty() && r.preedit.is_none() {
+            text.push(b as char);
+        }
         if r.preedit.is_some() {
             last = crate::bench::show(&r);
         }
