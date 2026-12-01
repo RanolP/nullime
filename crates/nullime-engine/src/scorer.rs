@@ -133,6 +133,12 @@ const KO_DICT_BONUS_ONE: f32 = 2.0;
 /// number (`10cm정도`), where it is read like a particle.
 const KO_DICT_AFTER_WORD: f32 = -6.0;
 const EN_WORD_BONUS: f32 = 3.0;
+/// Bonus for a word of 6+ letters in en_words.txt (not just SAMPLE_WORDS):
+/// a long listed word is almost never a Korean or Japanese reading, while
+/// the letter trigram alone lets kana (`metadata` -> メタだた) or a rare Korean
+/// syllable (`audit` -> 며얏) win. Short listed words get none (`anime`, `TTS`).
+const EN_LONG_WORD_BONUS: f32 = 6.0;
+const EN_LONG_WORD_LETTERS: usize = 6;
 /// Charged per lowercase English word of 2+ letters that is in no word list
 /// (en_words.txt, SAMPLE_WORDS, DEV_WORDS, JS_STEMS). The letter trigram
 /// scores such a word like `cirk` +11.2 over a Korean reading that has to pay
@@ -274,6 +280,8 @@ impl BaselineScorer {
                 bonus += EN_WORD_BONUS;
             } else if !text.bytes().any(|c| c.is_ascii_digit()) && self.unknown_word(w) {
                 bonus -= EN_UNKNOWN_WORD;
+            } else if w.len() >= EN_LONG_WORD_LETTERS && !text.bytes().any(|c| c.is_ascii_digit()) && self.en_known.contains(lower.as_str()) {
+                bonus += EN_LONG_WORD_BONUS;
             }
         }
         [("lm", logp), ("random_keys", keys), ("word_list", bonus), ("mid_word_capital", -MID_WORD_CAPITAL * capitals)]

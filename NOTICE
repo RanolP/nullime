@@ -25,7 +25,8 @@ reading-bigram statistics.
 Tatoeba (https://tatoeba.org)
 
 ko_bigram.bin, en_trigram.bin and en_words.txt (its common-word part: the
-10000 most frequent words of the English sentences) are derived from Tatoeba's Korean and
+10000 most frequent words of the English sentences, plus every word of 6+
+letters, or of 3-5 letters, that occurs 5+ times in them) are derived from Tatoeba's Korean and
 English sentence exports
 (https://downloads.tatoeba.org/exports/per_language/kor/kor_sentences.tsv.bz2,
 https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2).

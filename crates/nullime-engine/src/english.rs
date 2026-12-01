@@ -50,7 +50,7 @@ pub const DEV_WORDS: &[&str] = &[
     "api", "cpu", "gpu", "gpt", "llm", "xml", "json", "yaml", "toml", "html", "css", "sql", "http", "https",
     "url", "uri", "ssh", "ssl", "tls", "tcp", "udp", "dns", "ide", "sdk", "cli", "gui", "ui", "ux", "ai",
     "ml", "os", "ram", "ssd", "usb", "pdf", "csv", "svg", "png", "jpg", "gif", "regex", "oauth", "jwt",
-    "rest", "grpc", "wasm", "npm", "pr", "ci", "cd", "node", "deno", "tmux", "rustfmt", "monorepo", "mcp",
+    "rest", "grpc", "wasm", "npm", "pr", "ci", "cd", "node", "deno", "tmux", "rustfmt", "monorepo", "mcp", "docs",
 ];
 
 /// Shell commands and their usual arguments (lowercase). The letter trigram
