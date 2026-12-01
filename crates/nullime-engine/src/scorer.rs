@@ -29,6 +29,11 @@ pub trait Scorer {
     fn symbol_switch_penalty(&self, _next: &Candidate) -> f32 {
         0.0
     }
+    /// Subtracted from a Korean span that leaves a lone jamo next to a digit
+    /// (`ㅍ4`, `5ㅎ`). The default is 0.
+    fn jamo_digit_penalty(&self) -> f32 {
+        0.0
+    }
     /// Subtracted instead of `mid_word_switch_penalty` when the boundary cuts
     /// an identifier with a digit inside (`slf|4j`), whatever the languages.
     fn identifier_switch_penalty(&self, prev: Lang, strokes: &[Stroke], next: &Candidate) -> f32 {
@@ -82,6 +87,20 @@ const KO_LONE_JAMO: f32 = -12.0;
 /// ln P of a whole candidate of 2+ identical lone jamo (ㅋㅋㅋ, ㅠㅠ): typed on
 /// purpose, so one token, not one lone jamo per key.
 const KO_JAMO_RUN: f32 = -6.0;
+/// How much of the bigram's word-end cost a Korean word pays. The end is the
+/// least informative part of the bigram (many words end on any syllable) and a
+/// full charge puts a one-syllable word about 1.5 below the unigram it
+/// replaced, enough to lose to a short English word.
+const KO_END_WEIGHT: f32 = 0.5;
+/// Paid per registered 조사, dependent noun or ending (lm::ko_dict) that follows
+/// another syllable of the same Korean text: they never stand alone, so a lone
+/// `수` earns nothing and `할 수` does.
+const KO_DICT_BONUS: f32 = 3.0;
+/// Same for a one-syllable word, which many ordinary words end in.
+const KO_DICT_BONUS_ONE: f32 = 2.0;
+/// ln P of a registered dependent noun or ending right after English or a
+/// number (`10cm정도`), where it is read like a particle.
+const KO_DICT_AFTER_WORD: f32 = -6.0;
 const EN_WORD_BONUS: f32 = 3.0;
 /// JavaScript projects named `<stem>js` (`nextjs`, `vuejs`). The letter
 /// trigram charges the `js` tail 7.9 (`next` -0.72, `nextjs` -8.58 against
@@ -145,6 +164,9 @@ const CLI_AFTER_ENGLISH: f32 = 10.0;
 // an identifier, which no syllable model reads. `3cmd` and `0.1mm` have no
 // letter before the digit, so they are untouched.
 const IDENTIFIER_NON_ENGLISH: f32 = 8.0;
+/// Paid by a Korean span with a lone jamo next to a digit (`v4` as ㅍ4, `5g` as
+/// 5ㅎ): always English. Above any margin measured for those lines (< 2).
+const JAMO_DIGIT: f32 = 12.0;
 // Charged to a Korean or Japanese span that covers a letter typed with Shift
 // on a key whose shifted 두벌식 jamo is the same as unshifted (every letter but
 // q w e r t o p): a Korean writer has no reason to hold Shift there, so it
@@ -152,6 +174,14 @@ const IDENTIFIER_NON_ENGLISH: f32 = 8.0;
 // with Shift either. `SNS` flips to English at 4.5 and `SNSdp` (SNS에) at 5;
 // 8 leaves a margin of 3, and nothing in mixed.tsv breaks up to 14.
 const SHIFT_NON_KOREAN: f32 = 8.0;
+// Charged to an English word that opens with one lowercase letter other than
+// `i` and then a capital (`dO`, `dOr`). camelCase breaks after a lowercase part
+// of 2+ letters (`getElementById`, `macOS`, `GitHub`), and `iPhone`/`iOS` are the
+// one-letter prefix everyone knows, so a lone letter then a shifted qwertop
+// key is ㅒ ㅖ ㅃ ㅉ ㄸ ㄲ ㅆ (`dOrldi` = 얘기야 flickered to `dO`, `dOr`).
+// Measured before: `dO` English led Korean by 6.75, `dOr` by 0.47. 8 clears the
+// first with 1.25 to spare.
+const MID_WORD_CAPITAL: f32 = 8.0;
 
 impl Default for BaselineScorer {
     fn default() -> Self {
@@ -164,6 +194,7 @@ impl BaselineScorer {
         // Digits and punctuation are literal in every language, so they
         // score 0 and only letter runs decide.
         let (mut logp, mut keys, mut bonus) = (0.0, 0.0, 0.0);
+        let capitals = lone_lowercase_capitals(text) as f32;
         for w in text.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()) {
             logp += lm::en_word(js_stem(w).unwrap_or(w));
             keys += RANDOM_KEY * w.len() as f32;
@@ -171,7 +202,7 @@ impl BaselineScorer {
                 bonus += EN_WORD_BONUS;
             }
         }
-        [("lm", logp), ("random_keys", keys), ("word_list", bonus), ("", 0.0)]
+        [("lm", logp), ("random_keys", keys), ("word_list", bonus), ("mid_word_capital", -MID_WORD_CAPITAL * capitals)]
     }
 
     fn korean(&self, strokes: &[Stroke], text: &str, letters: f32) -> Terms {
@@ -185,7 +216,8 @@ impl BaselineScorer {
     /// `korean` scored it: ln P_general - ln P_after_word.
     fn korean_after_word(&self, text: &str) -> f32 {
         let general = korean_logp(text);
-        let after = match lm::ko_particle(text.trim_end_matches(|c: char| c.is_ascii())) {
+        let word = text.trim_end_matches(|c: char| c.is_ascii());
+        let after = match lm::ko_particle(word).or_else(|| lm::ko_dict(word).map(|_| KO_DICT_AFTER_WORD)) {
             Some(p) => ((1.0 - KO_NON_PARTICLE) * p.exp() + KO_NON_PARTICLE * general.exp()).ln(),
             None => KO_NON_PARTICLE.ln() + general,
         };
@@ -245,9 +277,19 @@ fn js_stem(word: &str) -> Option<&str> {
     (word[stem.len()..].eq_ignore_ascii_case("js") && JS_STEMS.contains(&stem.to_ascii_lowercase().as_str())).then_some(stem)
 }
 
+/// Words that start with one lowercase letter (not `i`) and then a capital.
+fn lone_lowercase_capitals(text: &str) -> usize {
+    let b = text.as_bytes();
+    (0..b.len().saturating_sub(1))
+        .filter(|&i| {
+            (i == 0 || !b[i - 1].is_ascii_alphabetic()) && b[i].is_ascii_lowercase() && b[i] != b'i' && b[i + 1].is_ascii_uppercase()
+        })
+        .count()
+}
+
 /// A letter key whose 두벌식 Shift jamo is its plain jamo (all but q w e r t o p).
 fn has_no_shifted_jamo(ch: u8) -> bool {
-    ch.is_ascii_lowercase() && !matches!(ch, b'q' | b'w' | b'e' | b'r' | b't' | b'o' | b'p')
+    decode::has_no_shifted_jamo(ch)
 }
 
 fn letters(strokes: &[Stroke]) -> f32 {
@@ -272,14 +314,69 @@ fn is_jamo_run(text: &str) -> bool {
         || (text.chars().count() > 1 && first.is_some_and(|f| hangul::is_lone_jamo(f) && text.chars().all(|c| c == f)))
 }
 
+/// ln P of one Hangul character after `prev` (the syllable before it in the
+/// same run, `None` at a word start): the bigram inside KS X 1001's 2350,
+/// a flat cost for other syllables and for lone jamo, 0 for anything else.
+fn korean_char_logp(prev: Option<char>, c: char) -> f32 {
+    match c {
+        '가'..='힣' => lm::ko_pair(prev, Some(c)).unwrap_or(KO_RARE_SYLLABLE),
+        _ if hangul::is_lone_jamo(c) => KO_LONE_JAMO,
+        _ => 0.0,
+    }
+}
+
+/// ln P of the text as words: each run of Hangul syllables is scored from the
+/// word boundary through the bigram to the boundary again. Digits, spaces and
+/// punctuation end a run and cost 0; a syllable outside the 2350 or a lone jamo
+/// costs a flat amount and also ends it.
 fn korean_logp(text: &str) -> f32 {
-    text.chars()
-        .map(|c| match c {
-            '가'..='힣' => lm::ko_syllable(c).unwrap_or(KO_RARE_SYLLABLE),
-            _ if hangul::is_lone_jamo(c) => KO_LONE_JAMO,
-            _ => 0.0,
-        })
-        .sum()
+    let mut total = 0.0;
+    let mut prev: Option<char> = None;
+    let close = |prev: Option<char>| prev.map_or(0.0, |p| KO_END_WEIGHT * lm::ko_pair(Some(p), None).unwrap_or(0.0));
+    for c in text.chars() {
+        total += korean_char_logp(prev, c);
+        if lm::ko_pair(None, Some(c)).is_some() {
+            prev = Some(c);
+        } else {
+            total += close(prev);
+            prev = None;
+        }
+    }
+    total + close(prev) + dict_bonus(text)
+}
+
+/// The most bonus registered words can earn side by side in
+/// `text`, none of them its first syllable group: a word counts only when a
+/// syllable of the same text comes before it (spaces and punctuation do not
+/// reset that, so `할 수` counts 수).
+fn dict_bonus(text: &str) -> f32 {
+    let chars: Vec<char> = text.chars().collect();
+    let is_syl = |c: char| lm::ko_pair(None, Some(c)).is_some();
+    // best[i]: most words within chars[..i].
+    let mut best = vec![0.0f32; chars.len() + 1];
+    let mut seen = false;
+    for i in 0..chars.len() {
+        best[i + 1] = best[i + 1].max(best[i]);
+        if !is_syl(chars[i]) {
+            continue;
+        }
+        if seen {
+            for len in 1..=lm::KO_DICT_MAX.min(chars.len() - i) {
+                let word = &chars[i..i + len];
+                if !word.iter().all(|&c| is_syl(c)) {
+                    break;
+                }
+                // 조사 are left out: 가, 이, 은 inside a run are mostly plain
+                // syllables (나가|ㄹ must not gain from 가), and a 조사 after
+                // English is scored by `korean_after_word`.
+                if lm::ko_dict(&word.iter().collect::<String>()).is_some_and(|c| c != 'p') {
+                    best[i + len] = best[i + len].max(best[i] + if len == 1 { KO_DICT_BONUS_ONE } else { KO_DICT_BONUS });
+                }
+            }
+        }
+        seen = true;
+    }
+    best[chars.len()]
 }
 
 impl Scorer for BaselineScorer {
@@ -308,8 +405,10 @@ impl Scorer for BaselineScorer {
             }
             Lang::Ko => {
                 let last = text.chars().next_back().expect("a span reads as some text");
-                let whole = korean_logp(&last.to_string());
-                lm::ko_prefix(last).map_or(0.0, |p| (p - whole).max(0.0))
+                let before = text.chars().rev().nth(1).filter(|&c| lm::ko_pair(None, Some(c)).is_some());
+                let whole = korean_char_logp(before, last);
+                let prefix = if hangul::is_lone_jamo(last) { lm::ko_jamo_prefix(last) } else { lm::ko_prefix(before, last) };
+                prefix.map_or(0.0, |p| (p - whole).max(0.0))
             }
             Lang::Ja if candidate.cost.is_some() => {
                 let romaji: String = strokes.iter().map(|s| s.ch as char).collect();
@@ -319,6 +418,10 @@ impl Scorer for BaselineScorer {
             }
             Lang::Ja => 0.0,
         }
+    }
+
+    fn jamo_digit_penalty(&self) -> f32 {
+        JAMO_DIGIT
     }
 
     fn identifier_switch_penalty(&self, _prev: Lang, _strokes: &[Stroke], _next: &Candidate) -> f32 {

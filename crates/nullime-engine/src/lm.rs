@@ -1,5 +1,5 @@
 //! Embedded language models that make Korean, English and Japanese spans
-//! comparable: a Hangul syllable unigram, a Korean particle unigram, an
+//! comparable: a Hangul syllable bigram, a Korean particle unigram, an
 //! English letter trigram and a kana bigram, all natural-log probabilities.
 //! Tables come from `tools/nullime-dict/gen_lm.py`; sources and licenses are
 //! in docs/architecture.md "언어 모델" and NOTICE.
@@ -9,14 +9,43 @@ use crate::hangul;
 /// Table bytes are `round(-ln p * SCALE)`.
 const SCALE: f32 = 8.0;
 
-/// One byte per KS X 1001 syllable, in code point order.
-static KO_SYLLABLE: &[u8; 2350] = include_bytes!("../data/ko_syllable.bin");
+/// Korean syllable bigram, interpolated Witten-Bell (layout in gen_lm.py).
+/// Symbols are the KS X 1001 syllables in code point order, then the word
+/// boundary (2350): unigram costs, backoff costs, entry offsets, then
+/// `(u16 next, u8 cost)` entries sorted by next within a context.
+static KO_BIGRAM: &[u8] = include_bytes!("../data/ko_bigram.bin");
+const KO_BOUNDARY: usize = 2350;
+const KO_SYMBOLS: usize = KO_BOUNDARY + 1;
+const KO_UNIGRAM: usize = 0;
+const KO_BACKOFF: usize = KO_SYMBOLS;
+const KO_OFFSETS: usize = 2 * KO_SYMBOLS;
+const KO_ENTRIES: usize = KO_OFFSETS + 4 * (KO_SYMBOLS + 1);
 /// `EN_TRIGRAM[(a * 27 + b) * 27 + c]` is P(c | a b) over a-z and the word
 /// boundary (26).
 static EN_TRIGRAM: &[u8; 19683] = include_bytes!("../data/en_trigram.bin");
 
 /// `particle\tcost` lines: the 조사 unigram over whole particle strings.
 static KO_PARTICLE: &str = include_str!("../data/ko_particle.txt");
+/// Hand-picked dependent nouns (n) and endings (e), `word<TAB>class`.
+static KO_DICT: &str = include_str!("../data/ko_dict.txt");
+
+/// The class of `s` if it is a registered word that never stands alone: 'p'
+/// for a 조사 from ko_particle.txt, 'n' for a dependent noun and 'e' for an
+/// ending, both from ko_dict.txt.
+pub fn ko_dict(s: &str) -> Option<char> {
+    static WORDS: std::sync::OnceLock<std::collections::HashMap<&'static str, char>> = std::sync::OnceLock::new();
+    WORDS
+        .get_or_init(|| {
+            let particles = KO_PARTICLE.lines().filter_map(|l| l.split_once('\t').map(|(w, _)| (w, 'p')));
+            let words = KO_DICT.lines().filter_map(|l| l.split_once('\t').map(|(w, c)| (w, c.chars().next().unwrap_or('n'))));
+            particles.chain(words).collect()
+        })
+        .get(s)
+        .copied()
+}
+
+/// Longest word in syllables that `ko_dict` may hold.
+pub const KO_DICT_MAX: usize = 6;
 
 const BOUNDARY: usize = 26;
 
@@ -41,21 +70,61 @@ pub fn ko_particle(s: &str) -> Option<f32> {
     one_particle(s).into_iter().chain(two).reduce(f32::max)
 }
 
-/// ln P of a Hangul syllable; `None` outside KS X 1001's 2350.
-pub fn ko_syllable(c: char) -> Option<f32> {
-    hangul::ks_x_1001_index(c).map(|i| -(KO_SYLLABLE[i] as f32) / SCALE)
+fn ko_symbol(c: Option<char>) -> Option<usize> {
+    c.map_or(Some(KO_BOUNDARY), hangul::ks_x_1001_index)
 }
 
-/// ln P that Korean text goes on from `c`, its last character so far, summed
-/// over what `c` can still become (`hangul::continuations`); `None` when it
-/// cannot grow or every continuation is outside KS X 1001.
-pub fn ko_prefix(c: char) -> Option<f32> {
-    let p = |s: &char| ko_syllable(*s).map_or(0.0, f32::exp);
-    let (grown, moved) = hangul::continuations(c);
-    let mut mass: f32 = grown.iter().map(p).sum();
-    if let Some((left, initial)) = moved {
-        mass += p(&left) * hangul::continuations(initial).0.iter().map(p).sum::<f32>();
+fn ko_offset(context: usize) -> usize {
+    let at = KO_OFFSETS + 4 * context;
+    u32::from_le_bytes(KO_BIGRAM[at..at + 4].try_into().unwrap()) as usize
+}
+
+/// Cost (-ln p * SCALE) of symbol `b` after symbol `a`.
+fn ko_cost(a: usize, b: usize) -> u32 {
+    let (from, to) = (ko_offset(a), ko_offset(a + 1));
+    let entry = |i: usize| KO_ENTRIES + 3 * i;
+    let (mut lo, mut hi) = (from, to);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let at = entry(mid);
+        let found = u16::from_le_bytes([KO_BIGRAM[at], KO_BIGRAM[at + 1]]) as usize;
+        match found.cmp(&b) {
+            std::cmp::Ordering::Equal => return KO_BIGRAM[at + 2] as u32,
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+        }
     }
+    KO_BIGRAM[KO_BACKOFF + a] as u32 + KO_BIGRAM[KO_UNIGRAM + b] as u32
+}
+
+/// ln P(`c` | `prev`) for Hangul syllables, `None` standing for the word
+/// boundary on either side (so `(None, Some(c))` starts a word and
+/// `(Some(c), None)` ends one); `None` result when a syllable is outside
+/// KS X 1001's 2350.
+pub fn ko_pair(prev: Option<char>, c: Option<char>) -> Option<f32> {
+    Some(-(ko_cost(ko_symbol(prev)?, ko_symbol(c)?) as f32) / SCALE)
+}
+
+/// ln P that Korean text goes on from `c`, its last character so far, after
+/// `prev` (`None` at the start of a word), summed over what `c` can still
+/// become (`hangul::continuations`); `None` when it cannot grow or every
+/// continuation is outside KS X 1001.
+pub fn ko_prefix(prev: Option<char>, c: char) -> Option<f32> {
+    let p = |from: Option<char>, s: &char| ko_pair(from, Some(*s)).map_or(0.0, f32::exp);
+    let (grown, moved) = hangul::continuations(c);
+    let mut mass: f32 = grown.iter().map(|s| p(prev, s)).sum();
+    if let Some((left, initial)) = moved {
+        mass += p(prev, &left) * hangul::continuations(initial).0.iter().map(|s| p(Some(left), s)).sum::<f32>();
+    }
+    (mass > 0.0).then(|| mass.ln())
+}
+
+/// ln P that a syllable starting with the lone jamo `c` comes next, from the
+/// syllable unigram alone: a jamo that joined no syllable has no context to
+/// condition on, and the word-start row of the bigram would make a lone ㅂ
+/// worth more than the same key typed as a Latin letter.
+pub fn ko_jamo_prefix(c: char) -> Option<f32> {
+    let mass: f32 = hangul::continuations(c).0.iter().filter_map(|&s| Some(-(KO_BIGRAM[KO_UNIGRAM + hangul::ks_x_1001_index(s)?] as f32) / SCALE)).map(f32::exp).sum();
     (mass > 0.0).then(|| mass.ln())
 }
 

@@ -4,7 +4,7 @@
 
 Downloads the corpora into <dir> (kept out of the repository) unless they are
 already there, prints their SHA-256, and writes
-crates/nullime-engine/data/ko_syllable.bin, ko_particle.txt,
+crates/nullime-engine/data/ko_bigram.bin, ko_particle.txt,
 en_trigram.bin and ja_bigram.bin.
 Standard library only.
 """
@@ -92,37 +92,6 @@ def ks_syllables():
     return [chr(c) for c in range(0xAC00, 0xD7A4) if len(chr(c).encode("euc_kr", "ignore")) == 2]
 
 
-def nikl_counts(path):
-    """Syllable counts from the 2002 survey's word, particle and ending lists.
-
-    The lists hold lemmas, so a verb or adjective is counted as its stem
-    (하다 -> 하); the ending list counts the endings separately."""
-    counts = collections.Counter()
-    # Frequency-ordered files: (name fragment, frequency column).
-    wanted = {"단어_빈도": 4, "조사_빈도": 3, "어미_빈도": 3, "고유명사_빈도": 2}
-    with zipfile.ZipFile(path) as z:
-        for info in z.infolist():
-            name = info.filename.encode("cp437").decode("cp949")
-            col = next((c for k, c in wanted.items() if k in name), None)
-            if col is None:
-                continue
-            for i, line in enumerate(z.read(info).decode("cp949", "replace").splitlines()):
-                p = line.split("\t")
-                if i == 0 or len(p) <= col:
-                    continue
-                try:
-                    n = int(p[col].strip().replace(",", ""))
-                except ValueError:
-                    continue
-                word = re.sub(r"\d+$", "", p[1])  # homograph number: 가01
-                if "단어" in name and p[3] in ("동", "형", "보") and word.endswith("다"):
-                    word = word[:-1]
-                for c in word:
-                    if is_syllable(c):
-                        counts[c] += n
-    return counts
-
-
 def particles(path):
     """Particle unigram from the survey's 조사 list, one `particle\\tcost`
     line each, most frequent first. Homographs (이 주격, 이 보격) merge;
@@ -143,22 +112,115 @@ def particles(path):
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def korean(cache):
+def nikl_words(path):
+    """(word, frequency) from the 2002 survey's word, particle, ending and
+    proper-noun lists, one Hangul-only word each. The lists hold lemmas, so a
+    verb or adjective is the stem (하다 -> 하); endings are counted apart."""
+    wanted = {"단어_빈도": 4, "조사_빈도": 3, "어미_빈도": 3, "고유명사_빈도": 2}
+    with zipfile.ZipFile(path) as z:
+        for info in z.infolist():
+            name = info.filename.encode("cp437").decode("cp949")
+            col = next((c for k, c in wanted.items() if k in name), None)
+            if col is None:
+                continue
+            for i, line in enumerate(z.read(info).decode("cp949", "replace").splitlines()):
+                p = line.split("\t")
+                if i == 0 or len(p) <= col:
+                    continue
+                try:
+                    n = int(p[col].strip().replace(",", ""))
+                except ValueError:
+                    continue
+                word = re.sub(r"\d+$", "", p[1])
+                if "단어" in name and p[3] in ("동", "형", "보") and word.endswith("다"):
+                    word = word[:-1]
+                if word and all(is_syllable(c) for c in word):
+                    yield word, n
+
+
+def tatoeba_words(path):
+    """Maximal runs of Hangul syllables in the sentences: surface words."""
+    for s in tatoeba_text(path):
+        yield from re.findall("[가-힣]+", s)
+
+
+# The bigram table (ko_bigram.bin). Symbols are the 2350 KS X 1001 syllables
+# (code point order) and the word boundary, 2350; a word is ^ s1 .. sn $.
+# Interpolated Witten-Bell with the unigram as the lower order. Layout, all
+# little-endian: KO_SYMBOLS unigram costs (u8; the last is P($)), KO_SYMBOLS
+# backoff costs (u8; -ln of T/(c+T), the mass a context leaves to the
+# unigram), KO_SYMBOLS+1 u32 offsets into the entry list, then entries
+# (u16 next symbol, u8 cost) sorted by symbol within a context. A pair not
+# listed costs backoff(a) + unigram(b).
+KO_SYMBOLS = 2351
+# Pairs seen fewer than this many times (weight in the mixture, see
+# korean_bigram) are dropped; 0 keeps all of them, 192 KB. Pruning to 1 would
+# halve the table but costs about a fifth of the F detection on held-out words.
+KO_BIGRAM_MIN = 0.0
+
+
+def korean_bigram(cache, tatoeba=None, nikl=None, min_weight=None):
     ks = ks_syllables()
     assert len(ks) == 2350
-    tat = collections.Counter(c for s in tatoeba_text(cache / "kor_sentences.tsv.bz2") for c in s if is_syllable(c))
-    nikl = nikl_counts(cache / "nikl_freq_2002.zip")
-    # Equal-weight mixture: Tatoeba is surface text (했, 해요) but small; the
-    # survey covers far more syllables but counts lemmas, not inflected forms.
-    tat_n = sum(tat[c] for c in ks)
-    nikl_n = sum(nikl[c] for c in ks)
-    out = bytearray()
-    for c in ks:
-        p = 0.5 * tat[c] / tat_n + 0.5 * nikl[c] / nikl_n
-        p = (1 - KO_UNIFORM) * p + KO_UNIFORM / len(ks)
-        out.append(min(255, round(-math.log(p) * SCALE)))
-    print(f"ko: tatoeba {tat_n} syllables, survey {nikl_n}, "
-          f"seen {sum(1 for c in ks if tat[c] or nikl[c])}/2350")
+    index = {c: i for i, c in enumerate(ks)}
+    end = 2350
+    if tatoeba is None:
+        tatoeba = list(tatoeba_words(cache / "kor_sentences.tsv.bz2"))
+    if nikl is None:
+        nikl = list(nikl_words(cache / "nikl_freq_2002.zip"))
+    min_weight = KO_BIGRAM_MIN if min_weight is None else min_weight
+
+    def pairs(word):
+        s = [index[c] for c in word if c in index]
+        if len(s) != len(word):
+            return  # a syllable outside KS X 1001: no pairs, like the unigram
+        s = [end] + s + [end]
+        yield from zip(s, s[1:])
+
+    tat = collections.Counter(p for w in tatoeba for p in pairs(w))
+    nik = collections.Counter()
+    for w, n in nikl:
+        for p in pairs(w):
+            nik[p] += n
+    tat_n, nik_n = sum(tat.values()), sum(nik.values())
+    # Equal-weight mixture as for the unigram (Tatoeba is surface text but
+    # small, the survey lists lemmas), in units of Tatoeba tokens.
+    scale = tat_n
+    weight = collections.Counter()
+    for p, k in tat.items():
+        weight[p] += 0.5 * k
+    for p, k in nik.items():
+        weight[p] += 0.5 * k * scale / nik_n
+    uni_c = collections.Counter()
+    for (a, b), k in weight.items():
+        uni_c[b] += k
+    uni_n = sum(uni_c.values())
+    uni = [(1 - KO_UNIFORM) * uni_c[b] / uni_n + KO_UNIFORM / KO_SYMBOLS for b in range(KO_SYMBOLS)]
+
+    kept = {p: k for p, k in weight.items() if k >= min_weight * 0.5}
+    ctx_total = collections.Counter()
+    ctx_types = collections.Counter()
+    for (a, b), k in kept.items():
+        ctx_total[a] += k
+        ctx_types[a] += 1
+    clamp = lambda p: min(255, max(0, round(-math.log(p) * SCALE)))
+    rows = [[] for _ in range(KO_SYMBOLS)]
+    for (a, b), k in sorted(kept.items()):
+        t, c = ctx_types[a], ctx_total[a]
+        rows[a].append((b, clamp((k + t * uni[b]) / (c + t))))
+    out = bytearray(clamp(p) for p in uni)
+    out += bytes(clamp(ctx_types[a] / (ctx_total[a] + ctx_types[a])) if ctx_total[a] else 0 for a in range(KO_SYMBOLS))
+    offsets, n = [], 0
+    for r in rows:
+        offsets.append(n)
+        n += len(r)
+    offsets.append(n)
+    for o in offsets:
+        out += o.to_bytes(4, "little")
+    for r in rows:
+        for b, cost in r:
+            out += b.to_bytes(2, "little") + bytes([cost])
+    print(f"ko bigram: {len(kept)} of {len(weight)} pairs kept, {len(out)} bytes")
     return bytes(out)
 
 
@@ -260,7 +322,7 @@ def main():
     fetch(args.cache, args.update)
     OUT.mkdir(parents=True, exist_ok=True)
     tables = [
-        ("ko_syllable.bin", korean(args.cache)),
+        ("ko_bigram.bin", korean_bigram(args.cache)),
         ("ko_particle.txt", particles(args.cache / "nikl_freq_2002.zip")),
         ("en_trigram.bin", english(args.cache)),
         ("ja_bigram.bin", japanese(args.cache)),

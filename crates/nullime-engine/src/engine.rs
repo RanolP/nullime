@@ -150,6 +150,7 @@ impl Engine {
                     // The app now holds this character: a symbol attaches the
                     // next word to it (`:q`), a digit does not.
                     self.context.symbol = ch.is_ascii_punctuation();
+                    self.context.digit = ch.is_ascii_digit();
                     pass()
                 }
                 Some(stroke) => {
@@ -165,6 +166,7 @@ impl Engine {
                 // The space or newline follows the commit, so no symbol is attached.
                 let r = self.finish();
                 self.context.symbol = false;
+                self.context.digit = false;
                 r
             }
             Key::Other => self.finish(),
@@ -251,6 +253,11 @@ impl Engine {
                             (None, Some(ctx)) => ctx.switch(scorer, c),
                             (None, None) => 0.0,
                         };
+                        let switch = if c.lang == Lang::Ko && decode::jamo_digit(&self.strokes, seg.start, seg.end, &c.text) {
+                            switch + scorer.jamo_digit_penalty()
+                        } else {
+                            switch
+                        };
                         let unfinished = if open { scorer.unfinished_bonus(strokes, c) } else { 0.0 };
                         CandidateExplanation {
                             text: c.text.clone(),
@@ -280,7 +287,7 @@ impl Engine {
         let commit: String = self.segments(None).iter().map(|s| s.text.as_str()).collect();
         if !commit.is_empty() {
             let c = text_context(&commit);
-            self.context = Context { lang: c.lang.or(self.context.lang), symbol: c.symbol };
+            self.context = Context { lang: c.lang.or(self.context.lang), symbol: c.symbol, digit: c.digit };
         }
         self.strokes.clear();
         self.segs.clear();
@@ -394,7 +401,7 @@ fn text_lang(text: &str) -> Option<Lang> {
 }
 
 fn text_context(text: &str) -> Context {
-    Context { lang: text_lang(text), symbol: text.chars().next_back().is_some_and(|c| c.is_ascii_punctuation()) }
+    Context { lang: text_lang(text), symbol: text.chars().next_back().is_some_and(|c| c.is_ascii_punctuation()), digit: text.chars().next_back().is_some_and(|c| c.is_ascii_digit()) }
 }
 
 fn pass() -> Response {
@@ -463,6 +470,18 @@ mod tests {
         let p = r.preedit.unwrap();
         assert_eq!(p.segments[0].text, "hello");
         assert_eq!(p.segments[0].lang, Lang::En);
+    }
+
+    // Catches the dictionary and jamo-next-to-digit regressions: a lone
+    // jamo beside a digit (v4 -> ㅍ4, 5g -> 5ㅎ) must lose to English, while
+    // 10cmwjdeh must still split as 10cm + 정도 (dictionary after-word rule).
+    #[test]
+    fn digit_jamo_and_dictionary_after_word() {
+        let mut e = Engine::new();
+        assert_eq!(preedit_text(&type_str(&mut e, "v4")), "v4");
+        let mut e = Engine::new();
+        // The leading digits pass through to the app (D13), so only the rest is shown.
+        assert_eq!(preedit_text(&type_str(&mut e, "10cmwjdeh")), "cm정도");
     }
 
     // Catches Japanese readings or sample-dictionary kanji missing from candidates.
@@ -902,12 +921,14 @@ mod tests {
         e.set_context("vim ./");
         assert_eq!(preedit_text(&type_str(&mut e, "wq")), "wq");
         // Space and digits detach the word from the symbol.
-        for before in [": ", ":1"] {
+        // (After a digit a lone-jamo reading is also JAMO_DIGIT-penalised, so
+        // the digit case uses a real word instead of the jamo-only `wq`.)
+        for (before, keys, shown) in [(": ", "wq", "ㅈㅂ"), (":1", "dkssud", "안녕")] {
             let mut e = Engine::new();
             for b in before.bytes() {
                 press(&mut e, if b == b' ' { Key::Space } else { Key::Char(b) });
             }
-            assert_eq!(preedit_text(&type_str(&mut e, "wq")), "ㅈㅂ", "{before:?}");
+            assert_eq!(preedit_text(&type_str(&mut e, keys)), shown, "{before:?}");
         }
         // The engine's own commit of a word ending in a symbol counts, until a space.
         let mut e = Engine::new();
@@ -956,6 +977,22 @@ mod tests {
     // The web testbed shows `explain` as the reason for a reading and exports
     // its `keys` as a mixed.tsv input, so both must match what the decoder did
     // and what was typed.
+
+    // User typed `얘기야` (dOrldi) and the preview flickered: `dO` and `dOr` showed
+    // as English, then `dOrl` turned Korean again. A capital after one lowercase
+    // letter is not English camelCase (`iPhone` and `macOS` still are), so every
+    // prefix stays Korean.
+    #[test]
+    fn shifted_prefix_of_korean_word_does_not_flicker_to_english() {
+        let mut e = Engine::new();
+        for (k, want) in "dOrldi".chars().zip(["ㅇ", "얘", "얙", "얘기", "얘깅", "얘기야"]) {
+            assert_eq!(preedit_text(&type_str(&mut e, &k.to_string())), want, "after {k}");
+        }
+        for w in ["iPhone", "macOS", "GitHub", "getElementById", "JavaScript"] {
+            assert_eq!(preedit_text(&type_str(&mut Engine::new(), w)), w);
+        }
+    }
+
     #[test]
     fn explain_matches_the_decoder() {
         for w in ["Rustfmf", "rustno", "Signing", "konnichiha", "rk0.1mmwjdeh", "dkssudgktpdy", "Qk"] {

@@ -98,16 +98,25 @@ pub struct Context {
     /// It ends in ASCII punctuation, so the next word is attached to a symbol
     /// (vim `:wq`, `./configure`); `lang` is then beside the point.
     pub symbol: bool,
+    /// It ends in a digit: a Korean reading of the next word must not open
+    /// with a lone jamo (`5g` stays English).
+    pub digit: bool,
 }
 
 impl Context {
     /// What a composition's first span `next` pays for starting here.
     pub fn switch(self, scorer: &dyn Scorer, next: &Candidate) -> f32 {
-        if self.symbol {
-            scorer.symbol_switch_penalty(next)
+        let digit = if self.digit && next.lang == Lang::Ko && next.text.chars().next().is_some_and(|c| ('\u{3131}'..='\u{3163}').contains(&c)) {
+            scorer.jamo_digit_penalty()
         } else {
-            self.lang.map_or(0.0, |c| scorer.context_switch_penalty(c, next))
-        }
+            0.0
+        };
+        digit
+            + if self.symbol {
+                scorer.symbol_switch_penalty(next)
+            } else {
+                self.lang.map_or(0.0, |c| scorer.context_switch_penalty(c, next))
+            }
     }
 }
 
@@ -138,9 +147,48 @@ pub fn mid_word(strokes: &[Stroke], at: usize) -> bool {
     (a.is_ascii_lowercase() && b.is_ascii_lowercase()) || identifier_boundary(strokes, at)
 }
 
-/// True when the boundary at `at` cuts an identifier with a digit inside.
+/// True when the boundary at `at` cuts an identifier with a digit inside, or
+/// an all-caps acronym (`acronym_boundary`).
 pub fn identifier_boundary(strokes: &[Stroke], at: usize) -> bool {
-    at > 0 && strokes[at - 1].ch.is_ascii_alphanumeric() && strokes[at].ch.is_ascii_alphanumeric() && in_identifier(strokes, at)
+    at > 0
+        && ((strokes[at - 1].ch.is_ascii_alphanumeric() && strokes[at].ch.is_ascii_alphanumeric() && in_identifier(strokes, at))
+            || acronym_boundary(strokes, at))
+}
+
+/// True when the Korean reading `text` of `strokes[start..end]` leaves a lone
+/// jamo directly next to a digit, inside the text or at either edge of the
+/// span (`ㅍ4`, `5ㅎ`): `v4`, `5g` are English.
+pub fn jamo_digit(strokes: &[Stroke], start: usize, end: usize, text: &str) -> bool {
+    let jamo = |c: char| ('\u{3131}'..='\u{3163}').contains(&c);
+    let cs: Vec<char> = text.chars().collect();
+    let (Some(&first), Some(&last)) = (cs.first(), cs.last()) else { return false };
+    (jamo(first) && start > 0 && strokes[start - 1].ch.is_ascii_digit())
+        || (jamo(last) && end < strokes.len() && strokes[end].ch.is_ascii_digit())
+        || cs.windows(2).any(|w| (jamo(w[0]) && w[1].is_ascii_digit()) || (w[0].is_ascii_digit() && jamo(w[1])))
+}
+
+/// A letter key whose 두벌식 Shift jamo is its plain jamo (all but q w e r t o p).
+pub fn has_no_shifted_jamo(ch: u8) -> bool {
+    ch.is_ascii_lowercase() && !matches!(ch, b'q' | b'w' | b'e' | b'r' | b't' | b'o' | b'p')
+}
+
+/// True when the boundary at `at` falls inside a run of two or more letters
+/// typed with Shift in which some key has no shifted jamo: `SNS`, `TTS`, `QA`
+/// are acronyms, while `TT` (ㅆㅆ) is not, and a Korean reading must not take
+/// `TT` of `TTS` for itself.
+pub fn acronym_boundary(strokes: &[Stroke], at: usize) -> bool {
+    let caps = |i: usize| strokes[i].shift && strokes[i].ch.is_ascii_lowercase();
+    if at == 0 || at >= strokes.len() || !caps(at - 1) || !caps(at) {
+        return false;
+    }
+    let (mut lo, mut hi) = (at - 1, at + 1);
+    while lo > 0 && caps(lo - 1) {
+        lo -= 1;
+    }
+    while hi < strokes.len() && caps(hi) {
+        hi += 1;
+    }
+    strokes[lo..hi].iter().any(|s| has_no_shifted_jamo(s.ch))
 }
 
 /// True when the strokes hold a digit run with a lowercase letter directly
@@ -209,6 +257,7 @@ impl Lattice {
                         continue;
                     }
                     let unfinished = scorer.unfinished_bonus(span, cand);
+                    let digit = if cand.lang == Lang::Ko && jamo_digit(strokes, start, end, &cand.text) { scorer.jamo_digit_penalty() } else { 0.0 };
                     for prev in &self.nodes[start] {
                         let switch = match prev.lang {
                             Some(p) if ident => scorer.identifier_switch_penalty(p, span, cand),
@@ -216,7 +265,7 @@ impl Lattice {
                             Some(_) => 0.0,
                             None => self.context.switch(scorer, cand),
                         };
-                        let total = prev.best + score - scorer.segment_penalty() - switch;
+                        let total = prev.best + score - scorer.segment_penalty() - switch - digit;
                         let beats = |best: &[Node], total: f32| {
                             best.iter().find(|n| n.lang == Some(cand.lang)).is_none_or(|n| total > n.best)
                         };

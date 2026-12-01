@@ -125,3 +125,60 @@ RkRdk	깎아
 Ekrwl	딱지
 Tkf	쌀
 Wkddk	짱아
+TTS	TTS
+TTSdp	TTS에
+QA	QA
+OTP	OTP
+PWA	PWA
+TT	ㅆㅆ
+## ko-dict
+10cmwjdeh	10cm정도
+3kmWma	3km쯤
+30mWma	30m쯤
+6mmWma	6mm쯤
+2GBwjdeh	2GB정도
+12cmrkxek	12cm같다
+15cmdjqtek	15cm없다
+5cmdlqslek	5cm입니다
+3cmskfma	3cm나름
+## not-ko
+sudo	sudo
+curl	curl
+chown	chown
+flask	flask
+apache	apache
+gitlab	gitlab
+figma	figma
+## alnum-jamo
+v4	v4
+s3	s3
+ec2	ec2
+5g	5g
+3cmd	3층
+0.1mmwjdeh	0.1mm정도
+## shift-ko
+# Every prefix of a word typed with a shifted qwertop key stays Korean, so the
+# preview never flips to English mid-word (얘기야 flickered to dO, dOr).
+# ㅇ=d ㅒ=O ㄱ=r ㅣ=l ㅇ=d ㅑ=i ㅖ=P ㅆ=T ㅏ=k ㄹ=f ㅃ=Q ㅉ=W ㄸ=E ㄲ=R
+dO	얘
+dOr	얙
+dOrl	얘기
+dOrld	얘깅
+dOrldi	얘기야
+dP	예
+Tk	싸
+Tkf	쌀
+Qk	빠
+Qkf	빨
+Qkffl	빨리
+Wk	짜
+Ekr	딱
+Rk	까
+# English guards: one lowercase letter + capital stays English for i, and for
+# camelCase parts of 2+ letters.
+iPhone	iPhone
+macOS	macOS
+iOS	iOS
+GitHub	GitHub
+JavaScript	JavaScript
+getElementById	getElementById
