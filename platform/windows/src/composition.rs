@@ -18,7 +18,7 @@ use windows::Win32::UI::TextServices::{
     TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_E_LOCKED, TF_E_SYNCHRONOUS, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 
-use nullime_engine::{Preedit, Response};
+use nullime_types::{Preedit, Response};
 
 use crate::log;
 use crate::service::TextService;

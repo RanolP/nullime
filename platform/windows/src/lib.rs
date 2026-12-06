@@ -3,7 +3,7 @@
 mod candidate_window;
 mod composition;
 mod config;
-mod dictionary;
+mod engine;
 mod display_attribute;
 mod keymap;
 mod registration;

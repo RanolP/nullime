@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_POPUP,
 };
 
-use nullime_engine::{Lang, Segment};
+use nullime_types::{Lang, Segment};
 use serde_json::json;
 
 use crate::trace;

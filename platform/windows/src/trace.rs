@@ -17,7 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use nullime_engine::{Engine, KeyEvent, Response};
+use nullime_types::{KeyEvent, Response};
+
+use crate::engine::EngineHandle;
 use serde_json::{json, Map, Value};
 use windows::core::{w, PCWSTR};
 use windows::core::HRESULT;
@@ -240,19 +242,28 @@ pub fn engine_new(id: usize, dict: Value) {
     emit("engine_new", || json!({ "eng": id, "dict": dict }));
 }
 
-pub fn engine_key(id: usize, engine: &mut Engine, ev: KeyEvent) -> Response {
+/// A rebuilt engine replaces this one: replay starts a fresh engine on the
+/// same id and gives it the same context.
+pub fn engine_refresh(id: usize, engine: &mut EngineHandle) {
+    if let Some(text) = engine.refresh() {
+        engine_new(id, engine.describe());
+        emit("engine_set_context", || json!({ "eng": id, "text": text }));
+    }
+}
+
+pub fn engine_key(id: usize, engine: &mut EngineHandle, ev: KeyEvent) -> Response {
     let resp = engine.key(ev);
     emit("engine_key", || json!({ "eng": id, "input": ev, "resp": resp }));
     resp
 }
 
-pub fn engine_reset(id: usize, engine: &mut Engine, why: &str) -> Response {
+pub fn engine_reset(id: usize, engine: &mut EngineHandle, why: &str) -> Response {
     let resp = engine.reset();
     emit("engine_reset", || json!({ "eng": id, "why": why, "resp": resp }));
     resp
 }
 
-pub fn engine_set_context(id: usize, engine: &mut Engine, text: &str) {
+pub fn engine_set_context(id: usize, engine: &mut EngineHandle, text: &str) {
     engine.set_context(text);
     emit("engine_set_context", || json!({ "eng": id, "text": text }));
 }
@@ -260,7 +271,7 @@ pub fn engine_set_context(id: usize, engine: &mut Engine, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nullime_engine::Key;
+    use nullime_types::Key;
 
     // Catches serialization drift between the DLL's trace writer and the
     // replay tool's reader: a field renamed on one side makes the recorded
@@ -271,9 +282,10 @@ mod tests {
         *SINK.lock().unwrap() = Some(open_at(&path).unwrap());
         ENABLED.store(true, Ordering::Relaxed);
 
-        let mut engine = Engine::new();
-        let id = &engine as *const Engine as usize;
-        engine_new(id, json!({ "sample": true }));
+        // Tests link the engine crate in place of the DLL (engine::latest).
+        let mut engine = EngineHandle::new();
+        let id = &engine as *const EngineHandle as usize;
+        engine_new(id, engine.describe());
         engine_set_context(id, &mut engine, "");
         for b in "dkssudgktpdy".bytes() {
             engine_key(id, &mut engine, KeyEvent::new(Key::Char(b)));

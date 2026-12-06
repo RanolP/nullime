@@ -7,10 +7,9 @@ edition.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-nullime-engine = { path = "../../crates/nullime-engine", features = ["serde"] }
+nullime-types = { path = "../../crates/nullime-types", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-memmap2 = "0.9.12"
 # #[implement] expands to paths under `windows_core`.
 windows-core = "0.62.2"
 
@@ -38,3 +37,4 @@ features = [
 
 [dev-dependencies]
 nullime-replay = { path = "../../tools/nullime-replay" }
+nullime-windows-engine = { path = "../windows-engine" }

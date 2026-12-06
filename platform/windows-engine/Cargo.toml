@@ -1,0 +1,19 @@
+[package]
+name = "nullime-windows-engine"
+version.workspace = true
+edition.workspace = true
+
+# The Windows host (`nullime-windows`) loads the cdylib at runtime; its tests
+# link the rlib instead (docs/architecture.md "엔진 핫 리로드").
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nullime-engine = { path = "../../crates/nullime-engine", features = ["serde"] }
+serde = "1"
+serde_json = "1"
+memmap2 = "0.9.12"
+
+[dependencies.windows]
+version = "0.62.2"
+features = ["Win32_Storage_FileSystem"]

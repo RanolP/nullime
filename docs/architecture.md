@@ -7,9 +7,11 @@
 ```
 Cargo.toml                 workspace
 crates/nullime-engine      순수 Rust 엔진. 플랫폼 코드 없음.
+crates/nullime-types       엔진과 프런트엔드가 주고받는 타입(키, `Response`). 엔진을 링크하지 않는 Windows 호스트가 쓴다.
 crates/nullime-wasm        wasm-bindgen 바인딩. 웹 데모가 쓴다.
 web/                       웹 데모. 정적 HTML + wasm-bindgen 산출물
-platform/windows           TSF 텍스트 서비스 DLL (Rust, `windows` 크레이트). 엔진 크레이트를 직접 쓴다.
+platform/windows           TSF 텍스트 서비스 DLL (Rust, `windows` 크레이트). 엔진은 실행 중에 엔진 DLL에서 읽는다.
+platform/windows-engine    Windows 호스트가 읽는 엔진 DLL. 엔진을 C 함수로 내보낸다.
 crates/nullime-ffi         UniFFI 바인딩(proc-macro). macOS 입력기가 쓴다.
 platform/macos             InputMethodKit 입력기 NullIME.app의 Swift 소스와 Info.plist. Cargo 크레이트가 아니다.
 scripts/build-macos.sh     cargo + swiftc로 target/macos/NullIME.app을 만든다.
@@ -194,7 +196,7 @@ cargo run --release -p nullime-dict -- bench --asset nullime-ja.dict
 - `JaAsset::new`는 `unsafe trait StableBytes`를 구현한 소유자만 받는다. 수명 내내 같은 바이트를 돌려준다는 약속이다. yada 트라이는 불러올 때 한 번 검사한 뒤 경계 검사 없이 읽기 때문이다. `Vec<u8>`, `Box<[u8]>`, `Arc<[u8]>`, `&'static [u8]`는 엔진이 구현해 두었다. 메모리 맵은 감싸는 쪽(Windows `MappedFile`)이 구현하고, 바이트가 바뀌지 않게 하는 책임도 그쪽이 진다.
 - `JaAsset::new`는 헤더, 구역 경계, 표 크기, 트라이(yada 검사와 루트가 잎 노드가 아닌지)를 검사하고, 실패하면 `AssetError`를 돌려준다. 그 뒤 다른 표는 모두 경계 검사와 넘침 검사를 한 산술로 읽으므로, 검사를 통과한 손상 파일도 패닉하거나 범위 밖을 읽지 않는다. 잘못된 값은 항목을 건너뛰거나 연접 비용을 최대로 둔다. 읽기 하나가 내는 항목은 최대 512개다. 그룹이 비용순이라 잘라도 좋은 항목이 남는다. 손상 파일이 키 하나에 드는 일을 이렇게 묶는다. `JaAsset::from_bytes(&[u8])`는 복사해서 만든다.
 - 웹은 `fetch`로 받은 바이트를 wasm 메모리로 옮겨 `Engine.withDictionary(bytes)`에 넘긴다. 엔진을 바꾸면 이전 엔진은 `free()`로 해제한다.
-- Windows는 DLL과 같은 폴더의 `nullime-ja.dict`를 프로세스당 한 번 읽기 전용으로 메모리 맵하고(`memmap2`), 모든 텍스트 서비스가 그 `JaAsset`을 공유한다. 없거나 잘못된 파일이면 `OutputDebugString`에 이유를 남기고 샘플 사전으로 동작한다. 파일은 읽기 공유만 허용하는 공유 모드(`FILE_SHARE_READ`)로 열고, memmap2가 그 핸들을 맵 수명 동안 복제해 쥔다. 그래서 맵이 살아 있는 동안 Windows가 다른 프로세스의 쓰기·삭제·이름 바꾸기용 열기를 거부하고, `StableBytes` 약속을 운영체제가 지킨다. 다른 프로세스가 이미 쓰기용으로 연 파일이면 열기가 실패해 샘플 사전으로 동작한다. 사전을 바꾸려면 입력기를 쓰는 앱을 모두 닫은 뒤 바꿔 넣는다.
+- Windows는 호스트 DLL과 같은 폴더의 `nullime-ja.dict`를 엔진 DLL마다 한 번 읽기 전용으로 메모리 맵하고(`memmap2`), 그 엔진 DLL이 만든 모든 엔진이 그 `JaAsset`을 공유한다. 엔진이 다시 읽히면 새 엔진 DLL이 같은 파일을 한 번 더 맵한다. 없거나 잘못된 파일이면 `OutputDebugString`에 이유를 남기고 샘플 사전으로 동작한다. 파일은 읽기 공유만 허용하는 공유 모드(`FILE_SHARE_READ`)로 열고, memmap2가 그 핸들을 맵 수명 동안 복제해 쥔다. 그래서 맵이 살아 있는 동안 Windows가 다른 프로세스의 쓰기·삭제·이름 바꾸기용 열기를 거부하고, `StableBytes` 약속을 운영체제가 지킨다. 다른 프로세스가 이미 쓰기용으로 연 파일이면 열기가 실패해 샘플 사전으로 동작한다. 사전을 바꾸려면 입력기를 쓰는 앱을 모두 닫은 뒤 바꿔 넣는다.
 
 ## 엔진 API
 
@@ -221,9 +223,9 @@ impl Engine {
 
 ## Windows
 
-`platform/windows`(패키지 `nullime-windows`)는 TSF 텍스트 입력 처리기(TIP) DLL이다. 엔진 크레이트를 직접 쓰고, ja-JP(LANGID 0x0411) 입력 프로필 하나로 등록된다(아래 "프로필 언어").
+`platform/windows`(패키지 `nullime-windows`)는 TSF 텍스트 입력 처리기(TIP) DLL이다. 엔진은 링크하지 않고 실행 중에 엔진 DLL에서 읽는다(아래 "엔진 핫 리로드"). 이 DLL은 ja-JP(LANGID 0x0411) 입력 프로필 하나로 등록된다(아래 "프로필 언어").
 
-- 모듈은 도메인별로 나눈다: `dictionary`(DLL 옆 `nullime-ja.dict` 메모리 맵, 위 "일본어 사전 애셋"), `server`(클래스 팩토리, `DllGetClassObject`/`DllCanUnloadNow`), `registration`(`DllRegisterServer`/`DllUnregisterServer`, CLSID·프로필 GUID), `keymap`(가상 키 → 엔진 키, 순수 함수), `service`(TSF 연결: 활성화, 키 이벤트, 포커스 변경), `composition`(편집 세션에서 `Response`를 문서에 반영), `display_attribute`(입력 밑줄, 포커스된 칸 굵은 밑줄), `candidate_window`(후보 창), `config`(`%APPDATA%\nullime\config.json`), `trace`(진단 로그, 아래 "진단 로그").
+- 모듈은 도메인별로 나눈다: `engine`(엔진 DLL 읽기와 다시 읽기, 아래 "엔진 핫 리로드"), `server`(클래스 팩토리, `DllGetClassObject`/`DllCanUnloadNow`), `registration`(`DllRegisterServer`/`DllUnregisterServer`, CLSID·프로필 GUID), `keymap`(가상 키 → 엔진 키, 순수 함수), `service`(TSF 연결: 활성화, 키 이벤트, 포커스 변경), `composition`(편집 세션에서 `Response`를 문서에 반영), `display_attribute`(입력 밑줄, 포커스된 칸 굵은 밑줄), `candidate_window`(후보 창), `config`(`%APPDATA%\nullime\config.json`), `trace`(진단 로그, 아래 "진단 로그").
 - `OnTestKeyDown`은 엔진의 조합을 건드리지 않고 먹을지 예측한다. 조합 중이면 모든 키, 아니면 수식키 없는 영문자 `Char`만 먹겠다고 답한다. 조합 중이 아닐 때 친 숫자·문장부호는 앱이 바로 받는다. `OnKeyDown`이 엔진을 부르고, 동기 편집 세션(`TF_ES_SYNC`)으로 확정·조합을 반영한 뒤 `Response.handled`를 그대로 돌려준다. 그래서 확정 뒤의 엔터는 앱이 받는다 (D5). 스페이스는 예외로 확정 텍스트 뒤에 공백을 붙여 한 번에 넣고 키는 먹는다. 확정과 키를 따로 보내면 Firefox의 Twitter 편집기에서 공백이 빠졌다. 동기 세션이 거절되면 비동기로 넘긴다.
 - 조합 중이 아닐 때 앱으로 가는 수식키 없는 `Char`·Space·Enter도 엔진에 넘겨 문맥(기호 문맥)을 갱신한다(macOS와 같다). TSF는 `OnTestKeyDown`이 거절한 키로 `OnKeyDown`을 부르지 않으므로 `OnTestKeyDown`에서 넘긴다. 같은 키를 두 번 넘겨도 문맥은 같다.
 - 조합을 시작하는 키의 `OnKeyDown`은 동기 읽기 편집 세션(`TF_ES_READ | TF_ES_SYNC`)으로 선택 영역의 입력 범위(`GUID_PROP_INPUTSCOPE`)와 그 앞 최대 32 UTF-16 단위를 읽는다. 입력 범위가 `IS_PASSWORD`면 엔진에 넘기지 않고 `false`를 돌려줘 앱이 키를 그대로 받는다(macOS의 보안 입력과 같은 역할). 아니면 읽은 텍스트를 `set_context`로 넘긴다. 텍스트가 비었으면 엔진이 스스로 만든 문맥을 그대로 둔다: 터미널이나 CUAS 뒤의 IMM32 앱은 텍스트를 내주지 않는다. 직전 키를 위처럼 엔진에 넘겼는데 읽은 텍스트가 그 글자로 끝나지 않으면 건너뛴다. 앱이 그 키가 들어가기 전 텍스트를 준 것이다(macOS에서 `:q`가 `:ㅂ`로 보인 경우).
@@ -233,19 +235,29 @@ impl Engine {
 
 ### 설치
 
-빌드는 `cargo build -p nullime-windows --release`이고 산출물은 `target\release\nullime_windows.dll`(64비트)이다. 등록은 레지스트리를 쓰므로 사용자가 관리자 권한 명령 프롬프트에서 저장소 루트로 이동해 직접 한다.
+빌드는 `cargo build -p nullime-windows -p nullime-windows-engine --release`다. 산출물은 `target\release\nullime_windows.dll`(호스트, 64비트)과 `target\release\nullime_windows_engine.dll`(엔진)이고, 둘은 같은 폴더에 있어야 한다. 등록하는 것은 호스트다. 등록은 레지스트리를 쓰므로 사용자가 관리자 권한 명령 프롬프트에서 저장소 루트로 이동해 직접 한다.
 
 ```
 regsvr32 "%CD%\target\release\nullime_windows.dll"
 ```
 
-해제는 다음과 같다. DLL을 다시 빌드하기 전에도 해제하거나, 입력기를 쓰는 앱을 모두 닫는다 (로드된 DLL은 덮어쓸 수 없다). 앱을 닫지 않으려면 로드된 DLL의 이름을 바꾼 뒤(이름 바꾸기는 허용된다) 빌드한다. 레지스트리 경로가 같아서 다시 등록할 필요는 없다. 다시 시작한 앱부터 새 DLL을 읽는다. 빌드 실패(`failed to remove file ... Access is denied`)를 놓치면 옛 DLL이 그대로 쓰인다.
+엔진만 바꿨으면 `cargo build -p nullime-windows-engine --release`만 한다. 켜져 있는 앱이 다음 조합부터 새 엔진을 쓴다(아래 "엔진 핫 리로드"). 호스트(`platform/windows`, `crates/nullime-types`)를 바꿨으면 다음과 같다. 해제는 아래 명령이다. 호스트 DLL을 다시 빌드하기 전에도 해제하거나, 입력기를 쓰는 앱을 모두 닫는다 (로드된 DLL은 덮어쓸 수 없다). 앱을 닫지 않으려면 로드된 DLL의 이름을 바꾼 뒤(이름 바꾸기는 허용된다) 빌드한다. 레지스트리 경로가 같아서 다시 등록할 필요는 없다. 다시 시작한 앱부터 새 DLL을 읽는다. 빌드 실패(`failed to remove file ... Access is denied`)를 놓치면 옛 DLL이 그대로 쓰인다.
 
 ```
 regsvr32 /u "%CD%\target\release\nullime_windows.dll"
 ```
 
 등록 뒤 설정 > 시간 및 언어 > 언어 및 지역에서 일본어의 언어 옵션을 열고 키보드 추가에서 NullIME을 고른다. 일본어가 목록에 없으면 먼저 언어 추가로 일본어를 넣는다. 입력할 때는 Win+Space로 NullIME을 고른다.
+
+### 엔진 핫 리로드
+
+TSF가 쥔 COM 객체(텍스트 서비스, 후보 창)는 앱이 살아 있는 동안 바꿀 수 없다. 그래서 TSF를 다루는 호스트(`nullime_windows.dll`)와 엔진(`nullime_windows_engine.dll`, `platform/windows-engine`)을 나누고, 엔진만 실행 중에 바꾼다.
+
+- 경계는 C 함수다: `nullime_abi_version`, `nullime_engine_new`(사전 경로를 받고 사전 설명을 돌려준다), `nullime_engine_key`, `nullime_engine_reset`, `nullime_engine_set_context`, `nullime_engine_free`. `KeyEvent`와 `Response`는 JSON(`crates/nullime-types`의 serde 형식)으로 넘긴다. 출력은 호출자가 준 콜백에 호출 동안만 빌려준다. 그래서 두 DLL은 Rust 레이아웃도 할당자도 공유하지 않는다. 함수 모양이나 JSON이 바뀌면 `ABI_VERSION`을 올린다. 버전이 다른 엔진 DLL은 읽지 않고 이유를 로그에 남긴다.
+- 호스트는 엔진 DLL을 직접 읽지 않고 `%LOCALAPPDATA%\nullime\engine\engine-<수정 시각>-<크기>.dll`로 복사한 사본을 `LoadLibrary`로 읽는다. 그래서 `target\release`의 원본은 늘 덮어쓸 수 있다. 여러 프로세스가 같은 사본을 나눠 쓰고, 어느 프로세스도 읽지 않은 옛 사본은 지운다.
+- 조합 중이 아닐 때 엔진에 키를 넘기기 직전, 원본의 수정 시각과 크기를 본다(500 ms에 한 번까지). 바뀌었고 수정된 지 1초가 지났으면 새 사본을 읽는다. 링커가 아직 쓰는 중인 파일을 피하려는 것이다. 그 텍스트 서비스는 새 엔진을 만들고 옛 엔진을 해제한다. 옛 DLL은 해제하지 않는다. 다른 텍스트 서비스의 엔진이 아직 쓰고 있을 수 있어서다. 교체마다 엔진 DLL 하나만큼 메모리가 남는다.
+- 새 엔진은 문맥이 비어 있다. 호스트는 엔진이 아는 커서 앞 텍스트의 끝 64글자(`set_context`로 넘긴 텍스트, 엔진의 확정 텍스트, 엔진이 앱에 넘긴 키)를 따로 들고 있다가 새 엔진에 `set_context`로 넘긴다. 진단 로그에는 같은 엔진 id로 `engine_new`(`dict.engine`에 사본 경로)와 `engine_set_context`가 남는다. replay는 그 지점에서 새 엔진을 만든다.
+- 엔진 DLL이 없거나 읽히지 않으면 호스트는 모든 키를 앱에 넘긴다. 엔진 함수가 패닉하면 그 엔진을 버리고 새로 만든다. 둘 다 `OutputDebugString`에 이유가 남는다.
 
 ### 프로필 언어
 

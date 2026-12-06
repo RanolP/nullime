@@ -18,7 +18,9 @@ use windows::Win32::UI::TextServices::{
     ITfTextInputProcessor_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, GUID_PROP_ATTRIBUTE,
 };
 
-use nullime_engine::{Engine, Key, KeyEvent, Response, Segment};
+use nullime_types::{Key, KeyEvent, Response, Segment};
+
+use crate::engine::EngineHandle;
 
 use crate::candidate_window::CandidateWindow;
 use crate::composition;
@@ -111,7 +113,7 @@ struct Session {
 
 #[implement(ITfTextInputProcessorEx, ITfKeyEventSink, ITfThreadMgrEventSink, ITfCompositionSink, ITfDisplayAttributeProvider)]
 pub struct TextService {
-    engine: RefCell<Engine>,
+    engine: RefCell<EngineHandle>,
     session: RefCell<Session>,
     /// Mirrors `Response.preedit.is_some()` of the last engine reply, so
     /// OnTestKeyDown can predict the engine without mutating it.
@@ -130,7 +132,7 @@ impl TextService {
     pub fn new() -> TextService {
         crate::server::lock();
         TextService {
-            engine: RefCell::new(crate::dictionary::engine()),
+            engine: RefCell::new(EngineHandle::new()),
             session: RefCell::default(),
             composing: Cell::new(false),
             fed: Cell::new(None),
@@ -171,6 +173,10 @@ impl TextService {
     }
 
     fn engine_key(&self, ev: KeyEvent) -> Response {
+        // Idle is the one moment a rebuilt engine can take over: no preedit to lose.
+        if !self.composing.get() {
+            trace::engine_refresh(self.engine_id(), &mut self.engine.borrow_mut());
+        }
         trace::engine_key(self.engine_id(), &mut self.engine.borrow_mut(), ev)
     }
 
@@ -343,7 +349,7 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
             json!({ "flags": format!("{flags:#x}"), "client_id": client_id, "compartments": compartments(Some(thread_mgr), None) })
         });
         if trace::enabled() && !self.announced.replace(true) {
-            trace::engine_new(self.engine_id(), crate::dictionary::describe());
+            trace::engine_new(self.engine_id(), self.engine.borrow().describe());
         }
         let result = self.activate(thread_mgr, client_id);
         if let Err(e) = &result {

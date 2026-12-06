@@ -386,6 +386,7 @@ dependencies = [
 name = "nullime-engine"
 version = "0.1.0"
 dependencies = [
+ "nullime-types",
  "serde",
  "yada",
 ]
@@ -407,6 +408,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nullime-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "nullime-wasm"
 version = "0.1.0"
 dependencies = [
@@ -420,13 +428,24 @@ dependencies = [
 name = "nullime-windows"
 version = "0.1.0"
 dependencies = [
- "memmap2",
- "nullime-engine",
  "nullime-replay",
+ "nullime-types",
+ "nullime-windows-engine",
  "serde",
  "serde_json",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "nullime-windows-engine"
+version = "0.1.0"
+dependencies = [
+ "memmap2",
+ "nullime-engine",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]

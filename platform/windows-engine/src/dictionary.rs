@@ -1,22 +1,17 @@
-//! `nullime-ja.dict` next to the DLL, memory-mapped once per process and
-//! shared by every text service (docs/architecture.md "일본어 사전 애셋").
+//! `nullime-ja.dict`, memory-mapped once per loaded engine DLL and shared by
+//! every engine it creates (docs/architecture.md "일본어 사전 애셋").
 
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 
 use nullime_engine::ja_asset::JaAsset;
 use nullime_engine::Engine;
+use serde_json::{json, Value};
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
-use crate::log;
-use crate::registration::dll_path;
-
-const FILE_NAME: &str = "nullime-ja.dict";
-
-static ASSET: OnceLock<Option<JaAsset>> = OnceLock::new();
+/// The first path asked for wins: the host passes the same one every time.
+static ASSET: OnceLock<(Option<JaAsset>, Value)> = OnceLock::new();
 
 struct MappedFile(memmap2::Mmap);
 
@@ -27,50 +22,33 @@ impl AsRef<[u8]> for MappedFile {
 }
 
 // SAFETY: a read-only map keeps its address and length for its life, and its
-// contents cannot change: `load` opens the file sharing read access only, so
+// contents cannot change: `map` opens the file sharing read access only, so
 // Windows refuses every open for writing or deleting while the handle lives,
 // and memmap2 keeps a duplicate of that handle for as long as the map.
 unsafe impl nullime_engine::ja_asset::StableBytes for MappedFile {}
 
 /// An engine using the mapped dictionary, or the built-in sample when it is
-/// missing or invalid. Never fails; the reason is logged once.
-pub fn engine() -> Engine {
-    match ASSET.get_or_init(load) {
+/// missing or invalid, and what it was built from (recorded in the trace so
+/// replay loads the same dictionary; an `error` says why the sample).
+pub fn engine(path: &Path) -> (Engine, Value) {
+    let (asset, describe) = ASSET.get_or_init(|| load(path));
+    let engine = match asset {
         Some(asset) => Engine::with_ja_dictionary(asset.clone()),
         None => Engine::new(),
-    }
-}
-
-/// What the engine was built from, recorded in the trace so replay loads the same dictionary.
-pub fn describe() -> serde_json::Value {
-    match (ASSET.get(), path()) {
-        (Some(Some(asset)), Some(path)) => serde_json::json!({ "path": path.display().to_string(), "entries": asset.entry_count() }),
-        _ => serde_json::json!({ "sample": true }),
-    }
-}
-
-fn path() -> Option<PathBuf> {
-    let dll = PathBuf::from(OsString::from_wide(&dll_path().ok()?));
-    Some(dll.parent()?.join(FILE_NAME))
-}
-
-fn load() -> Option<JaAsset> {
-    let Some(path) = path() else {
-        log("dictionary: DLL path unknown; using the sample dictionary");
-        return None;
     };
-    let result = map(&path)
+    (engine, describe.clone())
+}
+
+fn load(path: &Path) -> (Option<JaAsset>, Value) {
+    let result = map(path)
         .map_err(|e| e.to_string())
         .and_then(|map| JaAsset::new(map).map_err(|e| e.to_string()));
     match result {
         Ok(asset) => {
-            log(&format!("dictionary: mapped {} ({} entries)", path.display(), asset.entry_count()));
-            Some(asset)
+            let describe = json!({ "path": path.display().to_string(), "entries": asset.entry_count() });
+            (Some(asset), describe)
         }
-        Err(e) => {
-            log(&format!("dictionary: {}: {e}; using the sample dictionary", path.display()));
-            None
-        }
+        Err(e) => (None, json!({ "sample": true, "error": format!("{}: {e}", path.display()) })),
     }
 }
 

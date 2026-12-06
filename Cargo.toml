@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "platform/windows", "tools/*"]
+members = ["crates/*", "platform/windows", "platform/windows-engine", "tools/*"]
 
 [workspace.package]
 edition = "2021"

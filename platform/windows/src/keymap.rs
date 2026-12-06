@@ -1,7 +1,7 @@
 //! Virtual key -> engine key (docs/architecture.md "키 모델"). Pure so it can be
 //! tested without TSF.
 
-use nullime_engine::{Key, KeyEvent};
+use nullime_types::{Key, KeyEvent};
 
 const VK_BACK: u16 = 0x08;
 const VK_TAB: u16 = 0x09;
