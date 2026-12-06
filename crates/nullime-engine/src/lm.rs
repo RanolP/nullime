@@ -33,7 +33,9 @@ static KO_DICT: &str = include_str!("../data/ko_dict.txt");
 /// for a 조사 from ko_particle.txt, 'n' for a dependent noun and 'e' for an
 /// ending, both from ko_dict.txt. 'w' is a free-standing content noun (loanword
 /// such as 가챠): it earns the dictionary bonus anywhere in a run and gets no
-/// `KO_DICT_AFTER_WORD` discount after English.
+/// `KO_DICT_AFTER_WORD` discount after English. 'a' is a dependent noun that
+/// follows only an adnominal ending (할 수, 아는 체): no noun, so no English
+/// word, takes it, and `acp` is no a|체.
 pub fn ko_dict(s: &str) -> Option<char> {
     static WORDS: std::sync::OnceLock<std::collections::HashMap<&'static str, char>> = std::sync::OnceLock::new();
     WORDS
@@ -58,18 +60,84 @@ const KANA_SYMBOLS: usize = KANA_BOUNDARY + 1;
 /// `JA_BIGRAM[a * KANA_SYMBOLS + b]` is P(b | a).
 static JA_BIGRAM: &[u8; KANA_SYMBOLS * KANA_SYMBOLS] = include_bytes!("../data/ja_bigram.bin");
 
-fn one_particle(s: &str) -> Option<f32> {
-    KO_PARTICLE.lines().find_map(|l| {
-        let (p, cost) = l.split_once('\t')?;
-        (p == s).then(|| -cost.parse::<f32>().unwrap_or(255.0) / SCALE)
+fn one_particle(s: &str, after_vowel: bool) -> Option<f32> {
+    let listed = |s: &str| {
+        KO_PARTICLE.lines().find_map(|l| {
+            let (p, cost) = l.split_once('\t')?;
+            (p == s).then(|| -cost.parse::<f32>().unwrap_or(255.0) / SCALE)
+        })
+    };
+    // ko_particle.txt lists the copula 이다 but none of its conjugations, so
+    // `given|였다` paid a content word's switch. They bind as 이다 does.
+    let copula = copula_forms().contains(s) || after_vowel && vowel_copula_forms().contains(s);
+    listed(s).or_else(|| copula.then(|| listed("이다")).flatten())
+}
+
+/// Conjugations of the copula 이다 (서술격 조사), full (이었다) and
+/// contracted after a vowel (였다, 예요).
+fn copula_forms() -> &'static std::collections::HashSet<String> {
+    static FORMS: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    FORMS.get_or_init(|| {
+        // 이 = ㅇ+ㅣ, 여 = ㅇ+ㅕ, 예 = ㅇ+ㅖ; T is a final consonant index.
+        let syl = |v: u32, t: u32| char::from_u32(0xAC00 + (11 * 21 + v) * 28 + t).unwrap();
+        let (i, yeo, ye) = (20, 6, 7);
+        let (n, l, m, b, ss) = (4, 8, 16, 17, 20);
+        const PLAIN: &[&str] = &["다", "고", "야", "지", "지만", "죠", "지요", "라", "라고", "라서", "라면", "라는", "래", "면", "며", "네", "니", "냐", "니까", "든지", "거나", "던", "었"];
+        const PAST: &[&str] = &["다", "어", "어요", "고", "는데", "지만", "지", "죠", "던", "으니", "으니까", "으면", "을", "습니다", "나", "네", "는지"];
+        let mut forms = std::collections::HashSet::new();
+        for e in PLAIN {
+            forms.insert(format!("{}{e}", syl(i, 0)));
+        }
+        for e in ["야", "서", "도", "요"] {
+            forms.insert(format!("{}{}{e}", syl(i, 0), syl(4, 0)));
+        }
+        for e in PAST {
+            forms.insert(format!("{}{}{e}", syl(i, 0), syl(4, ss)));
+            forms.insert(format!("{}{e}", syl(yeo, ss)));
+        }
+        for e in ["", "데", "지", "가", "데요"] {
+            forms.insert(format!("{}{e}", syl(i, n)));
+        }
+        for e in ["", "까", "지도"] {
+            forms.insert(format!("{}{e}", syl(i, l)));
+        }
+        forms.insert(syl(i, m).to_string());
+        for e in ["니다", "니까"] {
+            forms.insert(format!("{}{e}", syl(i, b)));
+        }
+        for e in ["요"] {
+            forms.insert(format!("{}{}{e}", syl(i, 0), syl(5, 0)));
+            forms.insert(format!("{}{e}", syl(ye, 0)));
+        }
+        forms
     })
 }
 
-/// ln P of `s` as a particle, or two particles in a row (에서+는); `None`
-/// when it is neither.
+/// Copula forms whose 이 dropped after a vowel (`code야`, `data라서`), the
+/// 어 forms contracted to 여 (`infra여야`, as 였다 does). They bind only
+/// after a vowel-final word: after `Rk` the 지만 of 까지만 is no copula.
+/// Single syllables stay out: 다 고 지 would let any English word ending in
+/// their keys borrow a particle.
+fn vowel_copula_forms() -> &'static std::collections::HashSet<String> {
+    static FORMS: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    FORMS.get_or_init(|| {
+        let yeo = char::from_u32(0xAC00 + (11 * 21 + 6) * 28).unwrap();
+        const PLAIN: &[&str] = &["야", "라", "지만", "지요", "라고", "라서", "라면", "라는", "니까", "든지", "거나"];
+        let plain = PLAIN.iter().map(|e| e.to_string());
+        plain.chain(["야", "서", "도", "요"].iter().map(|e| format!("{yeo}{e}"))).collect()
+    })
+}
+
+/// ln P of `s` as a particle after a vowel-final word, or two particles in
+/// a row (에서+는); `None` when it is neither.
 pub fn ko_particle(s: &str) -> Option<f32> {
-    let two = s.char_indices().skip(1).filter_map(|(i, _)| Some(one_particle(&s[..i])? + one_particle(&s[i..])?));
-    one_particle(s).into_iter().chain(two).reduce(f32::max)
+    ko_particle_after(s, true)
+}
+
+/// `ko_particle` after a word whose last sound is a vowel or not.
+pub fn ko_particle_after(s: &str, after_vowel: bool) -> Option<f32> {
+    let two = s.char_indices().skip(1).filter_map(|(i, _)| Some(one_particle(&s[..i], after_vowel)? + one_particle(&s[i..], false)?));
+    one_particle(s, after_vowel).into_iter().chain(two).reduce(f32::max)
 }
 
 fn ko_symbol(c: Option<char>) -> Option<usize> {

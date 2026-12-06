@@ -149,10 +149,13 @@ impl Engine {
                 Some(_) if !composing && !ch.is_ascii_alphabetic() => {
                     // The app now holds this character: a symbol attaches the
                     // next word to it (`:q`), a digit does not.
-                    let closing = is_closing_mark(ch);
-                    self.context.symbol = ch.is_ascii_punctuation() && !closing;
+                    let c = &self.context;
+                    let opening = is_opening_mark(ch) || is_quote(ch) && !(c.glued || c.closing || c.digit || c.symbol);
+                    let closing = is_closing_mark(ch) && !opening;
+                    self.context.symbol = ch.is_ascii_punctuation() && !closing && !opening;
                     self.context.closing = closing;
                     self.context.digit = ch.is_ascii_digit();
+                    self.context.glued = false;
                     pass()
                 }
                 Some(stroke) => {
@@ -170,6 +173,7 @@ impl Engine {
                 self.context.symbol = false;
                 self.context.closing = false;
                 self.context.digit = false;
+                self.context.glued = false;
                 r
             }
             Key::Other => self.finish(),
@@ -295,10 +299,27 @@ impl Engine {
                                 scorer.identifier_switch_penalty(p, strokes, c)
                             }
                             (Some(p), _) => {
-                                scorer.mid_word_switch_after(p, &self.strokes[decode::run_start(&self.strokes, seg.start)..seg.start], strokes, c)
+                                let run0 = decode::run_start(&self.strokes, seg.start);
+                                let run = &self.strokes[run0..seg.start];
+                                let shown = run0 >= self.lattice_from
+                                    && self.lattice.shown_english(run0 - self.lattice_from, seg.start - self.lattice_from);
+                                if shown {
+                                    scorer.shown_word_switch(p, run, strokes, c)
+                                } else {
+                                    scorer.mid_word_switch_after(p, run, strokes, c)
+                                }
                             }
                             (None, Some(ctx)) => ctx.switch(scorer, strokes, c),
                             (None, None) => 0.0,
+                        };
+                        // As in the decoder: a second span takes back the context
+                        // bonus the lattice's first span got.
+                        let switch = if k == 1 && self.segs[0].start == self.lattice_from {
+                            let first = &self.segs[0];
+                            let before = &self.strokes[first.start..first.end];
+                            switch + (-self.lattice.context.switch(scorer, before, &first.candidates[first.selected])).max(0.0)
+                        } else {
+                            switch
                         };
                         let switch = if c.lang == Lang::Ko && decode::jamo_digit(&self.strokes, seg.start, seg.end, &c.text) {
                             switch + scorer.jamo_digit_penalty()
@@ -334,7 +355,7 @@ impl Engine {
         let commit: String = self.segments(None).iter().map(|s| s.text.as_str()).collect();
         if !commit.is_empty() {
             let c = text_context(&commit);
-            self.context = Context { lang: c.lang.or(self.context.lang), symbol: c.symbol, closing: c.closing, digit: c.digit };
+            self.context = Context { lang: c.lang.or(self.context.lang), symbol: c.symbol, closing: c.closing, digit: c.digit, glued: c.glued };
         }
         self.strokes.clear();
         self.segs.clear();
@@ -448,14 +469,29 @@ fn text_lang(text: &str) -> Option<Lang> {
 }
 
 fn text_context(text: &str) -> Context {
-    let closing = text.bytes().next_back().is_some_and(is_closing_mark);
-    Context { lang: text_lang(text), symbol: text.chars().next_back().is_some_and(|c| c.is_ascii_punctuation()) && !closing, closing, digit: text.chars().next_back().is_some_and(|c| c.is_ascii_digit()) }
+    let mut back = text.chars().rev();
+    let (last, before) = (back.next(), back.next());
+    let opening = last.is_some_and(|c| is_opening_mark(c) || is_quote(c) && before.is_none_or(|b| b.is_whitespace() || is_opening_mark(b)));
+    let closing = last.is_some_and(is_closing_mark) && !opening;
+    Context { lang: text_lang(text), symbol: text.chars().next_back().is_some_and(|c| c.is_ascii_punctuation()) && !closing && !opening, closing, digit: text.chars().next_back().is_some_and(|c| c.is_ascii_digit()), glued: text.chars().next_back().is_some_and(|c| c.is_alphabetic()) }
 }
 
-/// A mark that closes something (`f(x)`, `[1]`, `"s"`): a Korean particle may
-/// follow it directly.
+/// An opening bracket starts a phrase in any language, as a space does
+/// (`(봄`, `(qは` before); the text before it still leans the word. A quote
+/// opens the same way at the start or after a space (`"생략`), and closes
+/// after a word (`"s"로`).
+fn is_opening_mark(c: impl Into<u32>) -> bool {
+    matches!(char::from_u32(c.into()), Some('(' | '[' | '{'))
+}
+
+fn is_quote(c: impl Into<u32>) -> bool {
+    matches!(char::from_u32(c.into()), Some('"' | '\''))
+}
+
+/// A mark that closes something (`f(x)`, `[1]`, `"s"`, `100%`): a Korean
+/// particle may follow it directly (`100%에`).
 fn is_closing_mark(c: impl Into<u32>) -> bool {
-    matches!(char::from_u32(c.into()), Some(')' | ']' | '}' | '"' | '\''))
+    matches!(char::from_u32(c.into()), Some(')' | ']' | '}' | '"' | '\'' | '%'))
 }
 
 fn pass() -> Response {
@@ -1074,6 +1110,24 @@ mod tests {
         }
     }
 
+    // User typed 어려운 (`djfudns`) and sometimes got 어려dns: the editor ended
+    // the composition after 어려, and the new one read `dns` as the registered
+    // developer term. Keys glued to a letter continue that word, so the
+    // whole-word pick does not apply; after a space `dns` stays English.
+    // 마이그레이션 came out 마이그레이tus the same way: the first span pays the
+    // mid-word switch, not the lighter context one.
+    #[test]
+    fn keys_glued_to_a_word_continue_it() {
+        for (before, keys, shown) in [("어려", "dns", "운"), ("마이그레이", "tus", "션"), ("API", "rk", "가"), ("kube", "ctl", "ctl")] {
+            let mut e = Engine::new();
+            e.set_context(before);
+            assert_eq!(preedit_text(&type_str(&mut e, keys)), shown, "{before}{keys}");
+        }
+        let mut e = Engine::new();
+        e.set_context("the ");
+        assert_eq!(preedit_text(&type_str(&mut e, "dns")), "dns");
+    }
+
     // User typed `slf4j` and got 닐4ㅓ: the letters around the digit split from
     // it and `slf` read as Korean, then the commit re-read `j` as ㅓ. A digit
     // run with a letter on each side is one identifier (`3cmd` stays 3층, see mixed.tsv).
@@ -1154,7 +1208,7 @@ mod tests {
 
     #[test]
     fn explain_matches_the_decoder() {
-        for w in ["Rustfmf", "rustno", "Signing", "konnichiha", "rk0.1mmwjdeh", "dkssudgktpdy", "Qk"] {
+        for w in ["Rustfmf", "rustno", "Signing", "konnichiha", "rk0.1mmwjdeh", "dkssudgktpdy", "Qk", "oteleh"] {
             let mut e = Engine::new();
             let p = type_str(&mut e, w).preedit.unwrap();
             let x = e.explain();

@@ -238,3 +238,218 @@ rkcifmf	가챠를
 tmffor	슬랙
 qmffor	블랙
 zmfor	크랙
+## cli-word-not-token (a shell command word after English text is a whole token; Korean letters after it in the same run undo that)
+file dusms	file 여는
+git dusms	git 여는
+PR dusms	PR 여는
+sudo du -sh	sudo du -sh
+## shown-en-word+particle (a 3+ letter run the window showed as English keeps it before a 조사, listed or not)
+devmockdmf	devmock을
+devfakeeh	devfake도
+envdp	env에
+envrk	env가
+enveh	env도
+process.envdp	process.env에
+oteleh	otel도
+use oteleh	use otel도
+otel	otel
+codegendl	codegen이
+use codegendl	use codegen이
+codegenrk	codegen가
+
+## en-context-rare-word (after English, a listed word the English model finds rarer than random keys does not pull the next word to English)
+this is wha	this is 좀
+PR wha qhk	PR 좀 봐
+this is what	this is what
+
+## en+copula (이다 conjugations bind after an English word as 이다 does)
+givenduTek	given였다
+dlrjs givenduTek	이건 given였다
+APIduTek	API였다
+nulldlqslek	null입니다
+testdldpdy	test이에요
+bugdlsep	bug인데
+
+## hyphen-compound (a hyphen between letters keeps one word: the part before it counts as shown English, and a language switch after it is mid-word)
+vibe-infradp	vibe-infra에
+vibe-infraeh	vibe-infra도
+next-authdp	next-auth에
+kube-proxy	kube-proxy
+kube-proxyrk	kube-proxy가
+
+## jamo-glued-to-latin (a run read as bare jamo glued to English letters or kana, ㅏ|st, ハンド|ㄹㄹ, reads whole as English, listed or not)
+uuid	uuid
+whgdms uuid	좋은 uuid
+uuiddl	uuid이
+tlrksdms kst	시간은 kst
+dlrjs kst	이건 kst
+kstfh	kst로
+dlrjs TTS	이건 TTS
+dlrjs QA	이건 QA
+dlrjs SNS	이건 SNS
+handoff	handoff
+dlrjs handoff	이건 handoff
+handofffmf	handoff를
+
+## shown-en-then-symbol (a run the window showed as English stays English once a symbol key ends it; a joiner between letters keeps one token)
+sqlc.yaml	sqlc.yaml
+sqlc.	sqlc.
+README.md	README.md
+vkdlf.txt	파일.txt
+svcgen	svcgen
+ac	ㅁㅊ
+action	action
+wf	ㅈㄹ
+tR	ㅅㄲ
+
+## adnominal-bound-noun (수 체 척 듯 follow only an adnominal ending, never an English word)
+acp	acp
+acpdp	acp에
+gkf tn dlTek	할 수 있다
+dkssud.	안녕.
+user_iddl	user_id이
+src/maindp	src/main에
+## context-switch-finished-word
+dlrjs rid	이건 걍
+dlrjs ru	이건 겨
+get rid of it	get rid of it
+dlrjs rust	이건 rust
+dlrjs docker	이건 docker
+hello dkssud	hello 안녕
+dlrjs slop	이건 slop
+dlrjs slopgowla	이건 slop해짐
+slopgowuTek	slop해졌다
+## unknown-prefix-of-one-word (an unlisted run that starts only one listed word, gma for gmail, is no evidence of English)
+gma	흠
+gma dlrjs	흠 이건
+dlrjs gma	이건 흠
+gmail	gmail
+wor	wor
+## after-opening-mark (an opening bracket starts a phrase in any language, as a space does)
+(qha	(봄
+(dlrjs	(이건
+[dlrjs	[이건
+{qha	{봄
+dlrjs(qha	이건(봄
+print(dkssud	print(안녕
+(test	(test
+(git	(git
+(foo)	(foo)
+f(x)	f(x)
+## trailing-shifted-capital (a lone shifted qwertop capital ending a lowercase word, duR, is a Korean double consonant; a one-letter camelCase part is a variable on another key, posX)
+duR	엮
+duRdlek	엮이다
+duRdj	엮어
+dlrjs duRdlek	이건 엮이다
+posX	posX
+useRef	useRef
+dataPtr	dataPtr
+## quote-and-percent (a quote at the start or after a space opens a phrase like a bracket, after a word it closes; % closes a number like a unit, so a particle follows)
+"todfir	"생략
+dlrjs "todfir	이건 "생략
+'dlrjs	'이건
+"qha	"봄
+"test"	"test"
+"test"fh	"test"로
+don't	don't
+100%dp	100%에
+50%fh	50%로
+## acronym-then-particle (an all-caps run spells letters, so the word model does not sink an unlisted acronym under a longer English reading, DIsms read like isms)
+DIsms	DI는
+DIdp	DI에
+PRsms	PR는
+QAfmf	QA를
+APIsms	API는
+DI	DI
+Rk	까
+## copula-after-word (the copula after a vowel-final word drops 이 or contracts 이어 to 여, infra여야, code야, data라서)
+infradudi	infra여야
+codedudi	code여야
+datadudi	data여야
+infradutj	infra여서
+datafkdy	data라요
+serverdlek	server이다
+## shift-held-onto-vowel (Shift still held from a double consonant onto the next vowel key is a slow release, not an acronym, RJfk = 꺼라; a consonant after it stays deliberate, QA)
+RJfk	꺼라
+Rjfk	꺼라
+RJfkdy	꺼라요
+EHsms	또는
+EKf	딸
+QAfmf	QA를
+QA	QA
+TTS	TTS
+## cut-before-joiner (a word joined to the next by _ . - / is one token whichever side of the joiner the cut falls on, env_config is not 둪_config)
+env_config_test	env_config_test
+env_config	env_config
+env_test	env_test
+env.config	env.config
+env/config	env/config
+dkssud-dkssud	안녕-안녕
+env	env
+## copula-needs-vowel (a copula form whose 이 dropped, 지만 라서 여야, binds only after a vowel-final word; after a symbol Rk|지만 is not 까지만)
+.Rkwlaks	.까지만
+:Rkwlaks	:까지만
+foo_Rkwlaks	foo_까지만
+Rkwlaks	까지만
+datafktj	data라서
+codewlaks	code지만
+infradudi	infra여야
+## compound-tool-name (two listed words glued as one name, duck|db; a 2-letter tail only when it is a dev term)
+duckdb	duckdb
+dlrjs duckdb	이건 duckdb
+duckdbfh	duckdb로
+rustno	rustの
+mergegoeh	merge해도
+## jamo-run-then-jamo (a jamo run is one token only as a word of its own: ㄴㄴ|ㄷ is ㄴㄴㄷ read whole, so sse is English)
+sse	sse
+ssss	ㄴㄴㄴㄴ
+zzz	ㅋㅋㅋ
+zzrmfo	ㅋㅋ그래
+bbb	ㅠㅠㅠ
+ss	ㄴㄴ
+## jamo-runs-joined (lone jamo typed as runs of one repeated key are one token, run after run; a consonant run meeting a vowel run composes one syllable)
+zzzzbbbbbb	ㅋㅋㅋ큐ㅠㅠㅠㅠㅠ
+zzgg	ㅋㅋㅎㅎ
+bbzz	ㅠㅠㅋㅋ
+eeee	ㄷㄷㄷㄷ
+## initials-word (lone consonants that tile into listed 초성 abbreviations and repeated runs are one token; consonant-key English outside the list stays English)
+actR	ㅁㅊㅅㄲ
+Tfr	ㅆㄹㄱ
+acs	ㅁㅊㄴ
+tqac	ㅅㅂㅁㅊ
+zztq	ㅋㅋㅅㅂ
+dkssud zztq	안녕 ㅋㅋㅅㅂ
+fact	fact
+css	css
+src	src
+zztqactR	ㅋㅋㅅㅂㅁㅊㅅㄲ
+tqactR	ㅅㅂㅁㅊㅅㄲ
+tracer	tracer
+setter	setter
+txt	txt
+vkdlf.txt	파일.txt
+
+## tense-syllable (Shift on q w e r t then a vowel key is one 된소리 syllable, not a two-letter English word, before a particle)
+Emsms	뜨는
+Tmsms	쓰는
+Rkwl	까지
+Gosms	Go는
+Qtsms	Qt는
+Rustsms	Rust는
+AIsms	AI는
+1.5em	1.5em
+
+## clipping (an unlisted 4-letter word that starts 2+ known words is a short form, not random keys)
+auth	auth
+authfmf	auth를
+repo	repo
+util	util
+rkcirk	가챠가
+
+## embedded-word (an English word that takes a particle back into the Korean context pays no context switch)
+gosms	go는
+djsdj gosms	언어 go는
+dlrjs gosms	이건 go는
+djsdj rmsms	언어 그는
+dlrjs gotj	이건 해서
+dlrjs rustfmf	이건 rust를

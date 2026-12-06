@@ -732,3 +732,12 @@ cargogo	cargogo
 legacy	legacy
 logogo	logogo
 todo	todo
+## en-inflected+particle (plural, -ed, -ing of a listed base word + 조사 keys)
+metricseh	metrics도
+endpointsrk	endpoints가
+dependenciesfmf	dependencies를
+queriesdp	queries에
+branchesdl	branches이
+deployeddl	deployed이
+cachingdms	caching은
+mergingdp	merging에

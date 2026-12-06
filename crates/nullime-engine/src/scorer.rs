@@ -22,6 +22,11 @@ pub trait Scorer {
         let _ = run;
         self.mid_word_switch_penalty(prev, strokes, next)
     }
+    /// `mid_word_switch_after` when the composition window showed `run` as one
+    /// English word while it was typed (`otel`). Defaults to the same.
+    fn shown_word_switch(&self, prev: Lang, run: &[Stroke], strokes: &[Stroke], next: &Candidate) -> f32 {
+        self.mid_word_switch_after(prev, run, strokes, next)
+    }
     /// Subtracted from a composition's first segment when the text before the
     /// cursor (`Engine::set_context`) is in `context`: how much less likely
     /// `next` is to follow it. May be negative, for a reading the context
@@ -66,6 +71,12 @@ pub trait Scorer {
     fn unfinished_bonus(&self, _strokes: &[Stroke], _candidate: &Candidate) -> f32 {
         0.0
     }
+    /// The part of `unfinished_bonus` that holds for the word as it stands: an
+    /// unlisted English word handed back its charge as a likely abbreviation
+    /// (`slop`, `auth`), not for the words it may still become. The default is 0.
+    fn unlisted_refund(&self, _strokes: &[Stroke], _candidate: &Candidate) -> f32 {
+        0.0
+    }
     /// True when the lowercase letters `word` are a listed English word. A run
     /// that is one makes the decoder prefer it whole over a reading with no
     /// complete Hangul syllable (`npx` is not ㅞㅌ). The default is false.
@@ -106,6 +117,11 @@ pub struct BaselineScorer {
     en_words: HashSet<&'static str>,
     /// english::KNOWN_WORDS: what an English reading may be before a particle.
     en_known: HashSet<&'static str>,
+    /// Clippings: the first `EN_UNKNOWN_MAX_LETTERS` letters of 2+ longer
+    /// known words (`auth` from author/authority, `repo` from report/repository).
+    /// A developer's short form, so no `EN_UNKNOWN_WORD`; `cirk` and `coth`
+    /// start no known word and still pay it.
+    en_clippings: HashSet<&'static str>,
 }
 
 /// ln 26: what a letter costs if keys were random. Adding it per letter turns
@@ -230,7 +246,8 @@ const JAMO_DIGIT: f32 = 12.0;
 // on a key whose shifted 두벌식 jamo is the same as unshifted (every letter but
 // q w e r t o p): a Korean writer has no reason to hold Shift there, so it
 // marks an acronym or a name (`SNS` is not 눈). Japanese romaji is not typed
-// with Shift either. `SNS` flips to English at 4.5 and `SNSdp` (SNS에) at 5;
+// with Shift either. Shift still held onto the vowel after a double consonant
+// (`RJfk` = 꺼라) is not charged (`decode::foreign_shift`). `SNS` flips to English at 4.5 and `SNSdp` (SNS에) at 5;
 // 8 leaves a margin of 3, and nothing in mixed.tsv breaks up to 14.
 const SHIFT_NON_KOREAN: f32 = 8.0;
 // Charged to an English word that opens with one lowercase letter other than
@@ -247,6 +264,13 @@ impl Default for BaselineScorer {
         BaselineScorer {
             en_words: english::SAMPLE_WORDS.iter().copied().collect(),
             en_known: english::known_words().collect(),
+            en_clippings: {
+                let mut n = std::collections::HashMap::new();
+                for w in english::known_words().filter(|w| w.len() > EN_UNKNOWN_MAX_LETTERS) {
+                    *n.entry(&w[..EN_UNKNOWN_MAX_LETTERS]).or_insert(0) += 1;
+                }
+                n.into_iter().filter(|&(_, c)| c >= 2).map(|(p, _)| p).collect()
+            },
         }
     }
 }
@@ -257,9 +281,59 @@ impl BaselineScorer {
     /// identifier, `30m`), or it is a known word. Anything else (`doch`) is
     /// as likely the start of a Korean word (애초에).
     fn believable_english(&self, run: &[Stroke]) -> bool {
+        let typed: String = run.iter().map(|s| if s.shift { s.ch.to_ascii_uppercase() } else { s.ch } as char).collect();
         run.len() < EN_BELIEVABLE_MIN_KEYS
-            || run.iter().any(|s| s.shift || s.ch.is_ascii_digit())
-            || self.en_known.contains(String::from_utf8_lossy(&run.iter().map(|s| s.ch).collect::<Vec<u8>>()).as_ref())
+            || !tense_syllable(&typed)
+                && (run.iter().any(|s| s.shift || s.ch.is_ascii_digit())
+                    || self.is_known(String::from_utf8_lossy(&run.iter().map(|s| s.ch).collect::<Vec<u8>>()).as_ref()))
+    }
+
+    /// Score of `run` read as English as typed: how much likelier the English
+    /// model makes it than random keys.
+    fn english_reading(&self, run: &[Stroke]) -> f32 {
+        let text: String = run.iter().map(|s| if s.shift { s.ch.to_ascii_uppercase() } else { s.ch } as char).collect();
+        self.english(&text).iter().map(|t| t.1).sum()
+    }
+
+    /// `w` is a known word or a regular inflection of one (`metrics`,
+    /// `queries`, `deployed`, `rebasing`). en_words.txt lists mostly base
+    /// forms, so an exact lookup left `metrics|도` paying the full switch
+    /// while `metric|도` did not. The stem must keep 3+ letters, so short
+    /// Korean key runs ending in s/d (ㄴ/ㅇ) do not borrow a 2-letter word.
+    fn is_known(&self, w: &str) -> bool {
+        let known = |stem: &str| stem.len() >= 3 && self.en_known.contains(stem);
+        if self.en_known.contains(w) {
+            return true;
+        }
+        let mut stems: Vec<String> = Vec::new();
+        if let Some(s) = w.strip_suffix("ies") { stems.push(format!("{s}y")); }
+        if let Some(s) = w.strip_suffix("es") { stems.push(s.into()); }
+        if let Some(s) = w.strip_suffix('s') { stems.push(s.into()); }
+        if let Some(s) = w.strip_suffix("ied") { stems.push(format!("{s}y")); }
+        if let Some(s) = w.strip_suffix("ed") { stems.push(s.into()); stems.push(format!("{s}e")); }
+        if let Some(s) = w.strip_suffix("ing") { stems.push(s.into()); stems.push(format!("{s}e")); }
+        // Doubled final consonant: `committed`, `running`.
+        for s in stems.clone() {
+            let b = s.as_bytes();
+            if b.len() >= 2 && b[b.len() - 1] == b[b.len() - 2] { stems.push(s[..s.len() - 1].into()); }
+        }
+        stems.iter().any(|s| known(s))
+    }
+
+    /// Two listed words written as one, as project and tool names are
+    /// (`duck|db`, `type|script`): returns the split's letter-model score,
+    /// since the seam (`kdb`) is no trigram either word has, and whether the
+    /// tail is a dev term, whose bonus it keeps. Each part keeps 3+ letters
+    /// or is a dev term, so an English word does not swallow the keys of a
+    /// short particle (`rust|no` for rustの, `merge|go` for merge해).
+    fn compound(&self, w: &str) -> Option<(f32, bool)> {
+        (3..w.len().saturating_sub(1))
+            .filter_map(|i| {
+                let (head, tail) = (&w[..i], &w[i..]);
+                let dev = english::DEV_WORDS.contains(&tail);
+                (self.is_known(head) && (dev || tail.len() >= 3 && self.en_known.contains(tail))).then(|| (lm::en_word(head) + lm::en_word(tail), dev))
+            })
+            .reduce(|a, b| if a.0 >= b.0 { a } else { b })
     }
 
     /// A lowercase word of `EN_UNKNOWN_MIN_LETTERS`+ letters in no word list.
@@ -270,7 +344,8 @@ impl BaselineScorer {
             && js_stem(w).is_none()
             && !self.en_words.contains(w)
             && !english::DEV_WORDS.contains(&w)
-            && !self.en_known.contains(w)
+            && !self.is_known(w)
+            && !self.en_clippings.contains(w)
     }
 
     fn english(&self, text: &str) -> Terms {
@@ -279,15 +354,21 @@ impl BaselineScorer {
         let (mut logp, mut keys, mut bonus) = (0.0, 0.0, 0.0);
         let capitals = lone_lowercase_capitals(text) as f32;
         for w in text.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()) {
-            logp += lm::en_word(js_stem(w).unwrap_or(w));
-            keys += RANDOM_KEY * w.len() as f32;
+            // An acronym spells letters, not a word, so the word model has no
+            // say on it beyond random keys: `DI` scored -13 there and lost
+            // `DI는` to `DIsms`, which reads like `isms`.
+            let acronym = w.len() >= 2 && w.bytes().all(|c| c.is_ascii_uppercase());
             let lower = w.to_ascii_lowercase();
-            if self.en_words.contains(lower.as_str()) || english::DEV_WORDS.contains(&lower.as_str()) {
+            let compound = if w.len() >= EN_LONG_WORD_LETTERS && !self.is_known(&lower) { self.compound(&lower) } else { None };
+            let word = lm::en_word(js_stem(w).unwrap_or(w)).max(compound.map_or(f32::MIN, |c| c.0));
+            logp += if acronym { word.max(-RANDOM_KEY * w.len() as f32) } else { word };
+            keys += RANDOM_KEY * w.len() as f32;
+            if (self.en_words.contains(lower.as_str()) || english::DEV_WORDS.contains(&lower.as_str())) && !tense_syllable(w) {
                 bonus += EN_WORD_BONUS;
             } else if !text.bytes().any(|c| c.is_ascii_digit()) && self.unknown_word(w) {
                 bonus -= EN_UNKNOWN_WORD;
-            } else if w.len() >= EN_LONG_WORD_LETTERS && !text.bytes().any(|c| c.is_ascii_digit()) && self.en_known.contains(lower.as_str()) {
-                bonus += EN_LONG_WORD_BONUS;
+            } else if w.len() >= EN_LONG_WORD_LETTERS && !text.bytes().any(|c| c.is_ascii_digit()) && (self.is_known(lower.as_str()) || compound.is_some()) {
+                bonus += EN_LONG_WORD_BONUS + if compound.is_some_and(|c| c.1) { EN_WORD_BONUS } else { 0.0 };
             }
         }
         [("lm", logp), ("random_keys", keys), ("word_list", bonus), ("mid_word_capital", -MID_WORD_CAPITAL * capitals)]
@@ -296,7 +377,13 @@ impl BaselineScorer {
     fn korean(&self, strokes: &[Stroke], text: &str, letters: f32) -> Terms {
         // A listed English word or unit (mm after 0.1) outranks a jamo run.
         let keys: String = strokes.iter().map(|s| s.ch as char).collect();
-        let lm = if is_jamo_run(text) && !self.en_words.contains(keys.as_str()) { KO_JAMO_RUN } else { korean_logp(text) };
+        let lm = if self.en_words.contains(keys.as_str()) {
+            korean_logp(text)
+        } else if is_jamo_run(text) {
+            KO_JAMO_RUN
+        } else {
+            korean_logp(text)
+        };
         [("lm", lm), ("random_keys", RANDOM_KEY * letters), ("", 0.0), ("", 0.0)]
     }
 
@@ -306,7 +393,7 @@ impl BaselineScorer {
         let general = korean_logp(text);
         let word = text.trim_end_matches(|c: char| c.is_ascii());
         // A content noun ('w') after English is an ordinary switch, not a bound word.
-        let after = match lm::ko_particle(word).or_else(|| lm::ko_dict(word).filter(|&c| c != 'w').map(|_| KO_DICT_AFTER_WORD)) {
+        let after = match lm::ko_particle(word).or_else(|| lm::ko_dict(word).filter(|&c| c != 'w' && c != 'a').map(|_| KO_DICT_AFTER_WORD)) {
             Some(p) => ((1.0 - KO_NON_PARTICLE) * p.exp() + KO_NON_PARTICLE * general.exp()).ln(),
             None => KO_NON_PARTICLE.ln() + general,
         };
@@ -330,7 +417,7 @@ impl BaselineScorer {
         let [a, b, c, d] = self.base_terms(strokes, candidate, rank);
         let non_en = candidate.lang != Lang::En;
         let ident = if non_en && decode::identifier_inside(strokes) { -IDENTIFIER_NON_ENGLISH } else { 0.0 };
-        let case = if non_en && strokes.iter().any(|s| s.shift && has_no_shifted_jamo(s.ch)) { -SHIFT_NON_KOREAN } else { 0.0 };
+        let case = if non_en && (0..strokes.len()).any(|i| decode::foreign_shift(strokes, i)) { -SHIFT_NON_KOREAN } else { 0.0 };
         [a, b, c, d, ("identifier", ident), ("case", case)]
     }
 
@@ -366,14 +453,33 @@ fn js_stem(word: &str) -> Option<&str> {
     (word[stem.len()..].eq_ignore_ascii_case("js") && JS_STEMS.contains(&stem.to_ascii_lowercase().as_str())).then_some(stem)
 }
 
-/// Words that start with one lowercase letter (not `i`) and then a capital.
+/// Words that start with one lowercase letter (not `i`) and then a capital,
+/// plus words whose last letter is a lone shifted qwertop capital after a
+/// lowercase one (`duR`): a camelCase part is a word or an acronym, and a
+/// one-letter part is a variable on any key (`posX`), while ㄲ ㄸ ㅃ ㅆ ㅉ ㅒ ㅖ
+/// end Korean syllables all the time (`duR` = 엮).
 fn lone_lowercase_capitals(text: &str) -> usize {
     let b = text.as_bytes();
-    (0..b.len().saturating_sub(1))
+    let letter = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_alphabetic());
+    let opening = (0..b.len().saturating_sub(1))
         .filter(|&i| {
             (i == 0 || !b[i - 1].is_ascii_alphabetic()) && b[i].is_ascii_lowercase() && b[i] != b'i' && b[i + 1].is_ascii_uppercase()
         })
-        .count()
+        .count();
+    let closing = (1..b.len())
+        .filter(|&i| b[i].is_ascii_uppercase() && !has_no_shifted_jamo(b[i].to_ascii_lowercase()) && b[i - 1].is_ascii_lowercase() && !letter(i + 1))
+        .count();
+    opening + closing
+}
+
+/// `w` is Shift on q w e r t then a vowel key: one 된소리 syllable (`Em` =
+/// 뜨, `Tk` = 싸), whose capital is the double consonant's Shift. The lowercase
+/// word list (`em`, a unit) says nothing about that case form, and the Shift
+/// is no sign of English, so `Em|는` gets neither the list bonus nor the
+/// particle discount over 뜨는.
+fn tense_syllable(w: &str) -> bool {
+    let b = w.as_bytes();
+    b.len() == 2 && matches!(b[0], b'Q' | b'W' | b'E' | b'R' | b'T') && b"yuiophjklbnm".contains(&b[1])
 }
 
 /// A letter key whose 두벌식 Shift jamo is its plain jamo (all but q w e r t o p).
@@ -390,17 +496,80 @@ fn long_marks(strokes: &[Stroke]) -> f32 {
     strokes.windows(2).filter(|w| w[1].ch == b'-' && matches!(w[0].ch, b'a' | b'i' | b'u' | b'e' | b'o')).count() as f32
 }
 
-/// Common Korean 초성 abbreviations (ㅇㅋ = 오케이), typed as a word of their
-/// own: scored like a jamo run. A closed list, since any two jamo are not a word.
-/// Left out: ㅅㄱ (`tr`) and ㄹㅇ (`fd`) are shell commands; ㄴㄴ ㅇㅇ ㄷㄷ ㅂㅂ are
-/// identical runs already.
-const JAMO_ABBREVIATIONS: [&str; 6] = ["ㅇㅋ", "ㄱㅅ", "ㅈㅅ", "ㅊㅋ", "ㅎㅇ", "ㅇㅈ"];
+/// Common Korean 초성 abbreviations (ㅇㅋ = 오케이, ㅅㅂ, ㅁㅊ), typed as a word
+/// of their own or run together (ㅋㅋㅅㅂㅁㅊㅅㄲ): scored like a jamo run. A
+/// closed list, since any consonants are not a word, and English made of
+/// consonant keys (`svcgen`, `txt`) must stay English. Left out: ㅅㄱ (`tr`)
+/// and ㄹㅇ (`fd`) are shell commands; ㄴㄴ ㅇㅇ ㅋㅋ ㅠㅠ are identical runs
+/// already.
+const JAMO_ABBREVIATIONS: &[&str] = &[
+    "ㅇㅋ", "ㄱㅅ", "ㅈㅅ", "ㅊㅋ", "ㅎㅇ", "ㅇㅈ", "ㅁㅊ", "ㅅㅂ", "ㅅㄲ", "ㅈㄹ", "ㅁㅊㄴ", "ㅆㄹㄱ",
+];
 
-/// Wholly 2+ identical lone jamo, or a listed 초성 abbreviation.
+/// `next` is a particle only through a copula form whose 이 dropped after a
+/// vowel (`data라서`, `infra여야`) while `run` ends in a consonant: `Rk|지만`
+/// is no 서술격 조사, so it takes no particle discount. A final r reads as
+/// a vowel in Korean loanwords (server → 서버).
+fn vowel_copula_after_consonant(run: &[Stroke], next: &Candidate) -> bool {
+    let vowel = run.last().is_some_and(|s| b"aeiouywr".contains(&s.ch.to_ascii_lowercase()));
+    let word = next.text.trim_end_matches(|c: char| c.is_ascii());
+    next.lang == Lang::Ko && !vowel && lm::ko_particle(word).is_some() && lm::ko_particle_after(word, false).is_none()
+}
+
+/// A jamo run is one token only as a word of its own (the `(Ko, Ko)` arm of
+/// `mid_word_switch_penalty` for one after a syllable). Lone jamo right after
+/// it (ㄴㄴ|ㄷ for `sse`) take back its discount: the cut only dodged the
+/// lone-jamo cost of reading ㄴㄴㄷ whole. Another run (ㅋㅋ|ㅎㅎ) or a
+/// syllable (ㅋㅋ|그래) after it is a word of its own and pays nothing.
+fn jamo_run_cut(run: &[Stroke], next: &Candidate) -> f32 {
+    let before: Vec<char> = crate::hangul::compose(run).chars().collect();
+    let Some(&last) = before.last() else { return 0.0 };
+    let n = before.iter().rev().take_while(|&&c| c == last).count();
+    let jamo_next = next.text.chars().next().is_some_and(hangul::is_lone_jamo) && !is_jamo_run(&next.text);
+    if n >= 2 && hangul::is_lone_jamo(last) && jamo_next {
+        KO_JAMO_RUN - KO_LONE_JAMO * n as f32
+    } else {
+        0.0
+    }
+}
+
+/// Lone jamo typed as runs of one repeated key, each run 2+ keys (ㅋㅋㅋ,
+/// ㅋㅋㅎㅎ, ㅠㅠㅋㅋ), and listed 초성 abbreviations, in any order. Where a consonant run
+/// meets a vowel run the two keys compose a syllable (`zzzzbbbbbb` is
+/// ㅋㅋㅋ큐ㅠㅠㅠㅠㅠ), which counts as one key of each run.
 fn is_jamo_run(text: &str) -> bool {
-    let first = text.chars().next();
-    JAMO_ABBREVIATIONS.contains(&text)
-        || (text.chars().count() > 1 && first.is_some_and(|f| hangul::is_lone_jamo(f) && text.chars().all(|c| c == f)))
+    const INITIALS: &[char] = &['ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+    let mut keys = Vec::new();
+    for c in text.chars() {
+        match c {
+            _ if hangul::is_lone_jamo(c) => keys.push(c),
+            '가'..='힣' if (c as u32 - 0xAC00) % 28 == 0 => {
+                let s = c as u32 - 0xAC00;
+                keys.push(INITIALS[(s / 588) as usize]);
+                keys.push(char::from_u32(0x314F + s % 588 / 28).unwrap());
+            }
+            _ => return false,
+        }
+    }
+    // Tile the keys with runs of 2+ one key and listed abbreviations.
+    let mut tiled = vec![false; keys.len() + 1];
+    tiled[0] = true;
+    for i in 0..keys.len() {
+        if !tiled[i] {
+            continue;
+        }
+        let run = keys[i..].iter().take_while(|&&k| k == keys[i]).count();
+        for end in i + 2..=i + run {
+            tiled[end] = true;
+        }
+        for a in JAMO_ABBREVIATIONS {
+            let a: Vec<char> = a.chars().collect();
+            if keys[i..].starts_with(&a) {
+                tiled[i + a.len()] = true;
+            }
+        }
+    }
+    text.chars().any(hangul::is_lone_jamo) && keys.len() >= 2 && tiled[keys.len()]
 }
 
 /// ln P of one Hangul character after `prev` (the syllable before it in the
@@ -483,7 +652,22 @@ impl Scorer for BaselineScorer {
     }
 
     fn known_word(&self, word: &str) -> bool {
-        self.en_known.contains(word)
+        self.is_known(word)
+    }
+
+    fn unlisted_refund(&self, strokes: &[Stroke], candidate: &Candidate) -> f32 {
+        if candidate.lang != Lang::En || !strokes.last().is_some_and(|s| s.ch.is_ascii_lowercase()) {
+            return 0.0;
+        }
+        let text = &candidate.text;
+        let word = &text[text.rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |i| i + 1)..];
+        // An unknown word may only be the start of a known one: an
+        // abbreviation (`auth`, `conf`) or a word under way (`wor`). Those
+        // start a family of words; a start of just one word (`gma` for
+        // gmail) is no evidence against 흠.
+        let lower = word.to_ascii_lowercase();
+        let family = self.en_known.iter().filter(|k| k.starts_with(lower.as_str())).take(2).count() == 2;
+        if self.unknown_word(word) && family { EN_UNKNOWN_WORD } else { 0.0 }
     }
 
     fn registered_word(&self, word: &str) -> bool {
@@ -498,10 +682,7 @@ impl Scorer for BaselineScorer {
         match candidate.lang {
             Lang::En => {
                 let word = &text[text.rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |i| i + 1)..];
-                // An unknown word may only be the start of a known one (`wor`).
-                let lower = word.to_ascii_lowercase();
-                let refund = if self.unknown_word(word) && self.en_known.iter().any(|k| k.starts_with(lower.as_str())) { EN_UNKNOWN_WORD } else { 0.0 };
-                lm::en_prefix(word) - lm::en_word(word) + refund
+                lm::en_prefix(word) - lm::en_word(word) + self.unlisted_refund(strokes, candidate)
             }
             Lang::Ko => {
                 let last = text.chars().next_back().expect("a span reads as some text");
@@ -547,11 +728,29 @@ impl Scorer for BaselineScorer {
         // The particle discount (base < 0) is for a particle after a real word.
         // After letters that are no English word the same keys are as likely
         // the start of a Korean word, so the switch costs what any other does.
-        if prev == Lang::En && next.lang == Lang::Ko && base < 0.0 && !self.believable_english(run) {
+        if prev == Lang::En && next.lang == Lang::Ko && base < 0.0 && (!self.believable_english(run) || vowel_copula_after_consonant(run, next)) {
             MID_WORD_SWITCH
+        } else if prev == Lang::Ko && next.lang == Lang::Ko {
+            base + jamo_run_cut(run, next)
         } else {
             base
         }
+    }
+
+    fn shown_word_switch(&self, prev: Lang, run: &[Stroke], strokes: &[Stroke], next: &Candidate) -> f32 {
+        // The engine already showed `run` as an English word, which is the
+        // evidence a word list gives: treat it as a known one. It pays
+        // neither the believable-English switch nor, refunded here, the
+        // unknown-word charge its span took (`otel|도`, else `oteleh` wins
+        // by 8.9 since a 6-letter unknown word pays nothing). From 3 letters,
+        // where that charge starts: a shown 2-letter prefix is as often the
+        // start of a Korean word (`ci|가` for 챠가, `ch|과는` for 초과는).
+        let word: String = run.iter().map(|s| s.ch as char).collect();
+        if prev != Lang::En || next.lang == Lang::En || run.len() < EN_UNKNOWN_MIN_LETTERS || vowel_copula_after_consonant(run, next) {
+            return self.mid_word_switch_after(prev, run, strokes, next);
+        }
+        let refund = if self.unknown_word(&word) { EN_UNKNOWN_WORD } else { 0.0 };
+        self.mid_word_switch_penalty(prev, strokes, next) - refund
     }
 
     fn mid_word_switch_penalty(&self, prev: Lang, strokes: &[Stroke], next: &Candidate) -> f32 {
@@ -570,7 +769,7 @@ impl Scorer for BaselineScorer {
         // A registered particle or word (`)로`, `"를`) reads as after a
         // word, like after English; any other Korean pays the symbol switch.
         let word = next.text.trim_end_matches(|c: char| c.is_ascii());
-        if next.lang == Lang::Ko && (lm::ko_particle(word).is_some() || lm::ko_dict(word).is_some_and(|c| c != 'w')) {
+        if next.lang == Lang::Ko && (lm::ko_particle(word).is_some() || lm::ko_dict(word).is_some_and(|c| c != 'w' && c != 'a')) {
             self.korean_after_word(&next.text).min(SYMBOL_SWITCH)
         } else {
             self.symbol_switch_penalty(next)
@@ -587,8 +786,10 @@ impl Scorer for BaselineScorer {
 
     fn context_switch_after(&self, context: Lang, span: &[Stroke], next: &Candidate) -> f32 {
         // English context leans toward English only for keys that can be an
-        // English word; `zhem` is no word, so it stays free to be 코드.
-        if context == Lang::En && next.lang == Lang::Ko && !self.believable_english(span) {
+        // English word; `zhem` is no word, so it stays free to be 코드. A
+        // listed word the language model finds rarer than random keys
+        // (`wha`, -1.10) is no evidence either: after `this is` it beat 좀.
+        if context == Lang::En && next.lang == Lang::Ko && (!self.believable_english(span) || self.english_reading(span) <= 0.0) {
             0.0
         } else {
             self.context_switch_penalty(context, next)
