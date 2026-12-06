@@ -11,6 +11,8 @@ const VK_CONTROL: u16 = 0x11;
 const VK_MENU: u16 = 0x12;
 const VK_CAPITAL: u16 = 0x14;
 const VK_SPACE: u16 = 0x20;
+const VK_HANJA: u16 = 0x19;
+const SCAN_HANJA: u8 = 0xF1;
 const VK_LEFT: u16 = 0x25;
 const VK_UP: u16 = 0x26;
 const VK_RIGHT: u16 = 0x27;
@@ -41,10 +43,14 @@ const OEM: [(u16, [u8; 2]); 11] = [
 
 const SHIFTED_DIGITS: &[u8; 10] = b")!@#$%^&*(";
 
+/// The Hanja key (D27) is told by scan code 0xF1: the fn+Alt chord of a Japanese
+/// layout arrives with vk 0x1A and no modifier, a Korean layout sends VK_HANJA.
+///
 /// `None` for a bare modifier key (Shift, Ctrl, Alt, Win, Caps Lock): pressing
 /// Shift on its way to Shift+Q must not flush the composition as `Other` would.
-pub fn map_key(vk: u16, shift: bool, ctrl: bool, alt: bool) -> Option<KeyEvent> {
+pub fn map_key(vk: u16, scan: u8, shift: bool, ctrl: bool, alt: bool) -> Option<KeyEvent> {
     let key = match vk {
+        _ if scan == SCAN_HANJA || vk == VK_HANJA => Key::Hanja,
         VK_SHIFT | VK_CONTROL | VK_MENU | VK_CAPITAL | VK_LWIN | VK_RWIN => return None,
         VK_LSHIFT..=VK_RMENU => return None,
         VK_A..=VK_Z => Key::Char(vk as u8 + 32),
@@ -77,15 +83,17 @@ mod tests {
     #[test]
     fn maps_virtual_keys_to_us_qwerty_engine_keys() {
         let ev = |key, shift, modifier| Some(KeyEvent { key, shift, modifier });
-        assert_eq!(map_key(b'1' as u16, true, false, false), ev(Key::Char(b'!'), true, false));
-        assert_eq!(map_key(b'1' as u16, false, false, false), ev(Key::Char(b'1'), false, false));
-        assert_eq!(map_key(b'Q' as u16, true, false, false), ev(Key::Char(b'q'), true, false));
-        assert_eq!(map_key(0xBE, false, false, false), ev(Key::Char(b'.'), false, false));
-        assert_eq!(map_key(0xDE, true, false, false), ev(Key::Char(b'"'), true, false));
-        assert_eq!(map_key(b'C' as u16, false, true, false), ev(Key::Char(b'c'), false, true));
-        assert_eq!(map_key(VK_SPACE, false, false, false), ev(Key::Space, false, false));
-        assert_eq!(map_key(VK_LEFT, false, false, false), ev(Key::Left, false, false));
-        assert_eq!(map_key(VK_TAB, false, false, false), ev(Key::Tab, false, false));
-        assert_eq!(map_key(VK_SHIFT, true, false, false), None);
+        assert_eq!(map_key(b'1' as u16, 0, true, false, false), ev(Key::Char(b'!'), true, false));
+        assert_eq!(map_key(b'1' as u16, 0, false, false, false), ev(Key::Char(b'1'), false, false));
+        assert_eq!(map_key(b'Q' as u16, 0, true, false, false), ev(Key::Char(b'q'), true, false));
+        assert_eq!(map_key(0xBE, 0, false, false, false), ev(Key::Char(b'.'), false, false));
+        assert_eq!(map_key(0xDE, 0, true, false, false), ev(Key::Char(b'"'), true, false));
+        assert_eq!(map_key(b'C' as u16, 0, false, true, false), ev(Key::Char(b'c'), false, true));
+        assert_eq!(map_key(VK_SPACE, 0, false, false, false), ev(Key::Space, false, false));
+        assert_eq!(map_key(VK_LEFT, 0, false, false, false), ev(Key::Left, false, false));
+        assert_eq!(map_key(VK_TAB, 0, false, false, false), ev(Key::Tab, false, false));
+        assert_eq!(map_key(VK_SHIFT, 0, true, false, false), None);
+        assert_eq!(map_key(0x1A, 0xF1, false, false, false), ev(Key::Hanja, false, false));
+        assert_eq!(map_key(VK_HANJA, 0, false, false, false), ev(Key::Hanja, false, false));
     }
 }

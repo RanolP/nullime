@@ -61,6 +61,9 @@ struct Seg {
     selected: usize,
     /// Chosen with Up/Down; later keystrokes leave it alone.
     pinned: bool,
+    /// Showing the Hanja candidates of the Hanja key (D27): the key again
+    /// steps to the next one.
+    hanja: bool,
 }
 
 pub struct Engine {
@@ -81,6 +84,9 @@ pub struct Engine {
     /// the punctuation it passed to the app); the next
     /// composition starts its lattice with it.
     context: Context,
+    /// Source of the Hanja key (D27); only an engine built from a
+    /// `nullime-ja.dict` has one.
+    hanja: Option<JaAsset>,
 }
 
 impl Default for Engine {
@@ -99,7 +105,10 @@ impl Engine {
     /// keeps the asset, which shares its bytes (docs/architecture.md
     /// "일본어 사전 애셋").
     pub fn with_ja_dictionary(asset: JaAsset) -> Engine {
-        Engine::with_ja_model(asset)
+        let hanja = asset.clone();
+        let mut engine = Engine::with_ja_model(asset);
+        engine.hanja = Some(hanja);
+        engine
     }
 
     fn with_ja_model(model: impl Dictionary + Connection + 'static) -> Engine {
@@ -124,6 +133,7 @@ impl Engine {
             interpreters,
             scorer,
             context: Context::default(),
+            hanja: None,
         }
     }
 
@@ -178,6 +188,10 @@ impl Engine {
             }
             Key::Other => self.finish(),
             _ if !composing => pass(),
+            Key::Hanja => {
+                self.convert_hanja();
+                self.composing_response()
+            }
             Key::Backspace => {
                 // D9: cancels the keystroke just before the caret.
                 if self.caret == 0 {
@@ -263,6 +277,43 @@ impl Engine {
                 return;
             }
         }
+    }
+
+    /// D27: offers Hanja for the focused segment shown as Korean. For each
+    /// prefix of its Hangul, longest first, every Hanja of that reading
+    /// followed by the unchanged rest; the Hangul stays first in the list and
+    /// the first Hanja is shown. The segment is pinned like an Up/Down pick.
+    /// Pressed again on its own candidates it steps to the next one. With no
+    /// asset, no entry or a segment not shown as Korean nothing changes.
+    fn convert_hanja(&mut self) {
+        let focused = self.focused();
+        let seg = &mut self.segs[focused];
+        if seg.hanja {
+            seg.selected = (seg.selected + 1) % seg.candidates.len();
+            return;
+        }
+        let Some(asset) = &self.hanja else { return };
+        let shown = &seg.candidates[seg.selected];
+        if shown.lang != Lang::Ko {
+            return;
+        }
+        let hangul = shown.text.clone();
+        let chars: Vec<(usize, char)> = hangul.char_indices().collect();
+        let mut list = vec![crate::Candidate { text: hangul.clone(), lang: Lang::Ko, cost: None }];
+        for n in (1..=chars.len()).rev() {
+            let cut = chars.get(n).map_or(hangul.len(), |&(i, _)| i);
+            let (head, rest) = hangul.split_at(cut);
+            for hanja in asset.hanja(head) {
+                list.push(crate::Candidate { text: format!("{hanja}{rest}"), lang: Lang::Ko, cost: None });
+            }
+        }
+        if list.len() == 1 {
+            return;
+        }
+        seg.candidates = list;
+        seg.selected = 1;
+        seg.pinned = true;
+        seg.hanja = true;
     }
 
     /// Re-scores every segment's candidates as the decoder saw them. Costs
@@ -386,6 +437,7 @@ impl Engine {
             candidates: span.candidates,
             selected: 0,
             pinned: false,
+            hanja: false,
         }));
     }
 

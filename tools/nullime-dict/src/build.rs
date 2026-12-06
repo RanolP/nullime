@@ -8,7 +8,10 @@ use nullime_engine::ja_asset::{self, JaAsset, ENTRY_LEN, HEADER_LEN, MAGIC, SECT
 use nullime_engine::kanji::{Connection, Dictionary, Surface};
 use nullime_engine::romaji::to_katakana;
 
-use crate::MOZC_COMMIT;
+use crate::{LIBHANGUL_COMMIT, MOZC_COMMIT};
+
+/// Hangul reading -> Hanja candidates, most common first (D27).
+pub type Hanja = BTreeMap<String, Vec<String>>;
 
 /// POS of the unknown-word fallback nodes, looked up by name in `id.def`.
 const UNKNOWN_POS: &str = "名詞,一般,*,*,*,*,*";
@@ -75,16 +78,28 @@ pub fn run(mozc: &Path, out: &Path, trim: Trim) -> Result<(), String> {
     let trimmed = all - words.len();
     let unknown_id = parse_unknown_id(&read("id.def")?)?;
     let (n, matrix) = parse_connection(&read("connection_single_column.txt")?)?;
+    let hanja_text = std::fs::read_to_string(mozc.join(crate::fetch::HANJA_FILE))
+        .map_err(|e| format!("{}: {e} (run `nullime-dict fetch` first)", mozc.join(crate::fetch::HANJA_FILE).display()))?;
+    crate::fetch::check_hanja_hash(hanja_text.as_bytes())?;
+    let hanja = parse_hanja(&hanja_text);
     let license = format!(
         "nullime-ja.dict is built from the Mozc OSS dictionary (https://github.com/google/mozc, \
-         commit {MOZC_COMMIT}, src/data/dictionary_oss). Its notices follow verbatim.\n\n{}\n\n{}",
+         commit {MOZC_COMMIT}, src/data/dictionary_oss). Its notices follow verbatim.\n\n{}\n\n{}\n\n\
+         The hanja section is built from libhangul data/hanja/hanja.txt (https://github.com/libhangul/libhangul, \
+         commit {LIBHANGUL_COMMIT}). Its header notice follows verbatim.\n\n{}",
         read("README.txt")?,
-        read("LICENSE")?
+        read("LICENSE")?,
+        hanja_text
+            .lines()
+            .take_while(|l| l.starts_with('#'))
+            .map(|l| l.trim_start_matches('#').strip_prefix(' ').unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n")
     );
-    let (bytes, mut stats) = write_asset(&words, unknown_id, n, &matrix, &license)?;
+    let (bytes, mut stats) = write_asset(&words, &hanja, unknown_id, n, &matrix, &license)?;
     stats.trimmed = trimmed;
     std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
-    verify(&bytes, &words, n, &matrix)?;
+    verify(&bytes, &words, &hanja, n, &matrix)?;
     stats.report();
     eprintln!(
         "wrote {} ({} bytes, {:.1} MiB) in {:.1}s; verified every connection cost and every entry",
@@ -157,7 +172,7 @@ fn put_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-pub fn write_asset(words: &[Word], unknown_id: u16, n: usize, matrix: &[i32], license: &str) -> Result<(Vec<u8>, Stats), String> {
+pub fn write_asset(words: &[Word], hanja: &Hanja, unknown_id: u16, n: usize, matrix: &[i32], license: &str) -> Result<(Vec<u8>, Stats), String> {
     let mut stats = Stats { words: words.len(), ..Stats::default() };
     if n > u16::MAX as usize + 1 || words.iter().any(|w| w.lid as usize >= n || w.rid as usize >= n) {
         return Err("POS id outside the connection matrix".into());
@@ -268,7 +283,9 @@ pub fn write_asset(words: &[Word], unknown_id: u16, n: usize, matrix: &[i32], li
 
     let connection = write_connection(n, matrix, &mut stats);
 
-    let sections: [&[u8]; 8] = [license.as_bytes(), &charmap, &trie, &groups, &entries, &pos_table, &blob, &connection];
+    let hanja_section = write_hanja(hanja)?;
+    let sections: [&[u8]; 9] =
+        [license.as_bytes(), &charmap, &trie, &groups, &entries, &pos_table, &blob, &connection, &hanja_section];
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
     put_u32(&mut out, VERSION);
@@ -287,6 +304,52 @@ pub fn write_asset(words: &[Word], unknown_id: u16, n: usize, matrix: &[i32], li
         stats.sections.push((SECTIONS[i], s.len()));
     }
     Ok((out, stats))
+}
+
+/// Precomposed Hangul syllables only (U+AC00..U+D7A3): jamo-only or mixed
+/// readings cannot be typed as a finished segment.
+fn is_syllables(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
+}
+
+/// libhangul `hanja.txt`: `reading:hanja:gloss`, `#` comments. File order is
+/// the rank; repeats of a (reading, hanja) pair keep the first.
+pub fn parse_hanja(text: &str) -> Hanja {
+    let mut out = Hanja::new();
+    for line in text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+        let mut f = line.splitn(3, ':');
+        let (Some(reading), Some(hanja)) = (f.next(), f.next()) else { continue };
+        if !is_syllables(reading) || hanja.is_empty() || hanja.len() > u8::MAX as usize || reading.len() > u8::MAX as usize {
+            continue;
+        }
+        let list = out.entry(reading.to_string()).or_default();
+        if list.len() < u8::MAX as usize && !list.iter().any(|h| h == hanja) {
+            list.push(hanja.to_string());
+        }
+    }
+    out
+}
+
+/// The `hanja` section: count u32, count × blob offset u32 (readings sorted
+/// bytewise), then per reading `u8 len, bytes, u8 n, n × (u8 len, bytes)`.
+fn write_hanja(hanja: &Hanja) -> Result<Vec<u8>, String> {
+    let mut index = Vec::new();
+    let mut blob = Vec::new();
+    for (reading, list) in hanja {
+        put_u32(&mut index, u32::try_from(blob.len()).map_err(|_| "hanja blob exceeds 4 GiB")?);
+        blob.push(reading.len() as u8);
+        blob.extend_from_slice(reading.as_bytes());
+        blob.push(list.len() as u8);
+        for h in list {
+            blob.push(h.len() as u8);
+            blob.extend_from_slice(h.as_bytes());
+        }
+    }
+    let mut out = Vec::new();
+    put_u32(&mut out, hanja.len() as u32);
+    out.extend_from_slice(&index);
+    out.extend_from_slice(&blob);
+    Ok(out)
 }
 
 /// Per row: the most frequent cost as the default, a bitmap of columns that
@@ -335,7 +398,7 @@ fn write_connection(n: usize, matrix: &[i32], stats: &mut Stats) -> Vec<u8> {
 
 /// Reads the written bytes back through the engine's own reader: every
 /// connection cost, and every word reachable under its reading.
-fn verify(bytes: &[u8], words: &[Word], n: usize, matrix: &[i32]) -> Result<(), String> {
+fn verify(bytes: &[u8], words: &[Word], hanja: &Hanja, n: usize, matrix: &[i32]) -> Result<(), String> {
     let asset = JaAsset::from_bytes(bytes).map_err(|e| format!("verify: {e}"))?;
     for r in 0..n {
         for l in 0..n {
@@ -344,6 +407,12 @@ fn verify(bytes: &[u8], words: &[Word], n: usize, matrix: &[i32]) -> Result<(), 
             if got != want {
                 return Err(format!("verify: connection ({r},{l}) = {got}, expected {want}"));
             }
+        }
+    }
+    for (reading, list) in hanja {
+        let got = asset.hanja(reading);
+        if got.len() != list.len() || got.iter().zip(list).any(|(a, b)| *a != b.as_str()) {
+            return Err(format!("verify: hanja {reading} = {got:?}, expected {list:?}"));
         }
     }
     let mut by_reading: HashMap<&str, Vec<&Word>> = HashMap::new();
@@ -385,8 +454,8 @@ mod tests {
         let mut words = Vec::new();
         parse_words(dict, "test", &mut words).unwrap();
         let (n, matrix) = parse_connection("3\n0\n100\n900\n100\n800\n50\n100\n60\n700\n").unwrap();
-        let (bytes, _) = write_asset(&words, 1, n, &matrix, "LICENSE TEXT").unwrap();
-        verify(&bytes, &words, n, &matrix).unwrap();
+        let (bytes, _) = write_asset(&words, &Hanja::new(), 1, n, &matrix, "LICENSE TEXT").unwrap();
+        verify(&bytes, &words, &Hanja::new(), n, &matrix).unwrap();
         let asset = JaAsset::from_bytes(&bytes).unwrap();
         assert_eq!(asset.license(), "LICENSE TEXT");
         assert_eq!(convert(&asset, "わたしはてすと", 1)[0].surface, "私はテスト");
@@ -399,7 +468,7 @@ mod tests {
         let mut words = Vec::new();
         parse_words("あ\t1\t1\t1000\t亜\n", "test", &mut words).unwrap();
         let (n, matrix) = parse_connection("2\n0\n0\n0\n0\n").unwrap();
-        let (mut bytes, _) = write_asset(&words, 1, n, &matrix, "").unwrap();
+        let (mut bytes, _) = write_asset(&words, &Hanja::new(), 1, n, &matrix, "").unwrap();
         let header = 16 + ja_asset::TRIE * 8;
         let root = u32::from_le_bytes(bytes[header..header + 4].try_into().unwrap()) as usize;
         bytes[root + 3] |= 0x80;
@@ -420,11 +489,50 @@ mod tests {
         let mut words = Vec::new();
         parse_words(&dict, "test", &mut words).unwrap();
         let (n, matrix) = parse_connection("2\n0\n0\n0\n0\n").unwrap();
-        let (bytes, stats) = write_asset(&words, 1, n, &matrix, "").unwrap();
+        let (bytes, stats) = write_asset(&words, &Hanja::new(), 1, n, &matrix, "").unwrap();
         assert_eq!(stats.escaped_chars, 46);
-        verify(&bytes, &words, n, &matrix).unwrap();
+        verify(&bytes, &words, &Hanja::new(), n, &matrix).unwrap();
         let asset = JaAsset::from_bytes(&bytes).unwrap();
         let rare = char::from_u32(0x4E00 + 299).unwrap().to_string();
         assert_eq!(convert(&asset, &rare, 1)[0].surface, "W299");
     }
+    // Catches hanja.txt parsing/storage drifting from the reader: only
+    // syllable readings kept, file order is rank, duplicates dropped.
+    #[test]
+    fn hanja_parse_and_read_back() {
+        let hanja = parse_hanja("# c\n학교:學校:x\n학교:學校\n학교:學敎\nabc:X\n한자:漢字\n");
+        assert_eq!(hanja.len(), 2);
+        let (n, matrix) = parse_connection("2\n0\n0\n0\n0\n").unwrap();
+        let mut words = Vec::new();
+        parse_words("あ\t1\t1\t1000\t亜\n", "test", &mut words).unwrap();
+        let (bytes, _) = write_asset(&words, &hanja, 1, n, &matrix, "").unwrap();
+        verify(&bytes, &words, &hanja, n, &matrix).unwrap();
+        let asset = JaAsset::from_bytes(&bytes).unwrap();
+        assert_eq!(asset.hanja("학교"), vec!["學校", "學敎"]);
+        assert!(asset.hanja("없음").is_empty());
+    }
+
+    // Catches the Hanja key committing or leaking instead of converting the
+    // composing Korean segment (D27): 학교 offers 學校 first, Space commits
+    // it, and an idle Hanja key is left to the application.
+    #[test]
+    fn hanja_key_converts_composing_korean() {
+        use nullime_engine::{Engine, Key, KeyEvent};
+        let hanja = parse_hanja("학교:學校\n학:學\n");
+        let (n, matrix) = parse_connection("2\n0\n0\n0\n0\n").unwrap();
+        let mut words = Vec::new();
+        parse_words("あ\t1\t1\t1000\t亜\n", "test", &mut words).unwrap();
+        let (bytes, _) = write_asset(&words, &hanja, 1, n, &matrix, "").unwrap();
+        let mut e = Engine::with_ja_dictionary(JaAsset::from_bytes(&bytes).unwrap());
+        assert!(!e.key(KeyEvent::new(Key::Hanja)).handled);
+        for b in b"gkrry" {
+            e.key(KeyEvent::new(Key::Char(*b)));
+        }
+        let r = e.key(KeyEvent::new(Key::Hanja));
+        assert!(r.handled && r.commit.is_empty());
+        let seg = &r.preedit.unwrap().segments[0];
+        assert_eq!(seg.candidates[seg.selected].text, "學校");
+        assert_eq!(e.key(KeyEvent::new(Key::Space)).commit, "學校");
+    }
+
 }

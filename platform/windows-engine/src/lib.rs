@@ -31,17 +31,17 @@ pub extern "C" fn nullime_abi_version() -> u32 {
     ABI_VERSION
 }
 
-/// `dict` is the UTF-16 path of `nullime-ja.dict` (not NUL-terminated); a
-/// missing or invalid file falls back to the sample dictionary. Sends what the
+/// `dict` is ignored: the dictionary is compiled into this DLL. The parameter
+/// stays so hosts built against ABI 1 keep loading new engines; drop it and
+/// bump `ABI_VERSION` with the next host rebuild. Sends what the
 /// engine was built from (`{"path","entries"}` or `{"sample":true,"error"?}`).
 ///
 /// # Safety
-/// `dict` points to `dict_len` readable `u16`s.
+/// `ctx` is valid for `sink`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nullime_engine_new(dict: *const u16, dict_len: usize, sink: Sink, ctx: *mut c_void) -> *mut c_void {
-    let path = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(dict, dict_len) });
+pub unsafe extern "C" fn nullime_engine_new(_dict: *const u16, _dict_len: usize, sink: Sink, ctx: *mut c_void) -> *mut c_void {
     catch_unwind(AssertUnwindSafe(|| {
-        let (engine, describe) = dictionary::engine(std::path::Path::new(&path));
+        let (engine, describe) = dictionary::engine();
         send(sink, ctx, &describe);
         Box::into_raw(Box::new(engine)) as *mut c_void
     }))

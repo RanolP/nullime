@@ -14,8 +14,11 @@ use std::process::ExitCode;
 /// The Mozc commit whose `src/data/dictionary_oss` the asset is built from.
 pub const MOZC_COMMIT: &str = "a4541df29db443b49f81cf54665873b68fde9efa";
 
+/// The libhangul commit whose `data/hanja/hanja.txt` feeds the hanja section (D27).
+pub const LIBHANGUL_COMMIT: &str = "7aa71a1477093f8e26598e702bb74a08d880bf51";
+
 const USAGE: &str = "usage:
-  nullime-dict fetch --out <dir>
+  nullime-dict fetch --out <dir>   (also fetches hanja.txt into <dir>)
   nullime-dict build --mozc <dir> --out <file> [--max-cost <n>]
   nullime-dict eval  --asset <file> [--tsv <evaluation.tsv>] [--ajimee <evaluation_items.json>] [--mixed <mixed.tsv>]
   nullime-dict bench --asset <file>";

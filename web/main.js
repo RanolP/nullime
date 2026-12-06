@@ -1,6 +1,6 @@
 import init, { Engine } from './pkg/nullime_wasm.js';
 
-const KEY = { Other: 0, Char: 1, Space: 2, Enter: 3, Backspace: 4, Left: 5, Right: 6, Up: 7, Down: 8 };
+const KEY = { Other: 0, Char: 1, Space: 2, Enter: 3, Backspace: 4, Left: 5, Right: 6, Up: 7, Down: 8, Hanja: 10 };
 
 // US-QWERTY: [unshifted, shifted]
 const PUNCT = {
@@ -12,7 +12,7 @@ const PUNCT = {
 };
 const NAMED = {
   Space: KEY.Space, Enter: KEY.Enter, NumpadEnter: KEY.Enter, Backspace: KEY.Backspace,
-  ArrowLeft: KEY.Left, ArrowRight: KEY.Right, ArrowUp: KEY.Up, ArrowDown: KEY.Down,
+  ArrowLeft: KEY.Left, ArrowRight: KEY.Right, ArrowUp: KEY.Up, ArrowDown: KEY.Down, Lang2: KEY.Hanja,
 };
 
 const BARE_MODIFIERS = new Set([

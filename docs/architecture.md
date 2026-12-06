@@ -178,9 +178,9 @@ cargo run --release -p nullime-dict -- bench --asset nullime-ja.dict
 - 상시 회귀 게이트: `tools/nullime-dict/en_regress.tsv`(`## en-common`, 개발자가 치는 흔한 영어 단어 401개가 영어로 남아야 함)와 `tools/nullime-dict/ko_regress.tsv`(`## ko-common`, 흔한 한국어 단어 307개의 두벌식 키가 한국어로 남아야 함)는 `mixed.tsv`와 같은 꼴이다. 커밋 전에 셋을 모두 돌린다: `for f in mixed en_regress ko_regress; do cargo run --release -q -p nullime-dict -- eval --asset nullime-ja.dict --mixed tools/nullime-dict/$f.tsv; done`. 알려진 틀림: ko_regress의 `cor`(→ 책이어야 하나 `cor`: 영어 `core`의 접두사 보너스 8.12가 한국어 `책` 1.11을 앞선다). 알 수 없는 영어 단어는 4글자 이하일 때만 `EN_UNKNOWN_WORD`(6)를 문다(`EN_UNKNOWN_MAX_LETTERS`): `cirk`·`coth`는 한국어 오타일 때가 많고, `spawn`·`claude`·`width`는 거의 영어다. 목록에 없어도 4글자가 목록 단어 2개 이상의 앞 4글자이면 줄임말로 보고 이 벌점을 물지 않는다(`BaselineScorer::en_clippings`). `auth`가 `며소`에 졌다: 영어 lm은 -11.6으로 `며소`의 -17.0보다 높았지만 벌점 6에 뒤집혔다. `auth`(author·authority), `repo`(report·repository), `util`이 영어가 되고, `cirk`·`coth`는 어느 목록 단어의 앞도 아니라 그대로 벌점을 문다. `mixed.tsv`의 `## clipping`이 잰다.
 - 사용자가 직접 빌드한 같은 형식의 파일도 그대로 꽂힌다 (D17). 로더는 Mozc 전용 가정을 하지 않는다.
 
-형식 (버전 1, 모든 정수는 little-endian):
+형식 (버전 2, 모든 정수는 little-endian. 읽기는 버전 1과 2 모두 받는다. 버전 1은 헤더 80바이트에 구역 8개로 `hanja`가 없다):
 
-- 헤더 80바이트: 매직 `NULLIMEJ`, 버전 u32, 미등록 품사 id u16, 예약 u16, 그 뒤 8개 구역의 (오프셋 u32, 길이 u32). 구역은 8바이트 정렬이다.
+- 헤더 88바이트: 매직 `NULLIMEJ`, 버전 u32, 미등록 품사 id u16, 예약 u16, 그 뒤 9개 구역의 (오프셋 u32, 길이 u32). 구역은 8바이트 정렬이다.
 - `license`: UTF-8 고지 텍스트.
 - `charmap`: 자주 쓰는 읽기 글자 최대 254개의 코드 포인트(u32, 정렬). 트라이 키에서 이 글자는 1바이트(1부터 시작하는 순번)이고, 나머지 글자는 `0xFF` + UTF-8 바이트다.
 - `trie`: yada 더블 배열. 키는 인코딩한 읽기, 값은 그룹 번호다.
@@ -189,6 +189,7 @@ cargo run --release -p nullime-dict -- bench --asset nullime-ja.dict
 - `pos`: (lid u16, rid u16) 쌍의 표. 항목의 품사 u16은 이 표의 순번이다.
 - `surfaces`: (길이 u8, UTF-8 바이트)의 연속. 같은 표기는 한 번만 싣는다.
 - `connection`: n u32, 행 기본값 n×i16, 행별 예외 시작 n×u32, 비트맵 n×⌈n/64⌉×u64, 블록마다 행 안에서 그 블록 앞의 예외 수 n×⌈n/64⌉×u16, 예외 비용 i16. 행(rid)마다 가장 흔한 값을 기본값으로 두고 다른 칸만 예외로 싣는다.
+- `hanja`: libhangul `hanja.txt`(D27). u32 개수, 개수 × u32 오프셋(구역 안), 그 뒤 레코드 (읽기 길이 u8, 읽기 UTF-8, 한자 수 u8, 한자 수 × (길이 u8, UTF-8)). 읽기는 완성형 한글만이고 바이트순으로 정렬해 이진 탐색한다. 파일 순서가 순위이고 중복은 버린다. 읽기·한자·개수는 각각 255 이하다. 압축하지 않은 UTF-8로 약 6.5 MB다.
 
 소유와 수명:
 
@@ -196,7 +197,7 @@ cargo run --release -p nullime-dict -- bench --asset nullime-ja.dict
 - `JaAsset::new`는 `unsafe trait StableBytes`를 구현한 소유자만 받는다. 수명 내내 같은 바이트를 돌려준다는 약속이다. yada 트라이는 불러올 때 한 번 검사한 뒤 경계 검사 없이 읽기 때문이다. `Vec<u8>`, `Box<[u8]>`, `Arc<[u8]>`, `&'static [u8]`는 엔진이 구현해 두었다. 메모리 맵은 감싸는 쪽(Windows `MappedFile`)이 구현하고, 바이트가 바뀌지 않게 하는 책임도 그쪽이 진다.
 - `JaAsset::new`는 헤더, 구역 경계, 표 크기, 트라이(yada 검사와 루트가 잎 노드가 아닌지)를 검사하고, 실패하면 `AssetError`를 돌려준다. 그 뒤 다른 표는 모두 경계 검사와 넘침 검사를 한 산술로 읽으므로, 검사를 통과한 손상 파일도 패닉하거나 범위 밖을 읽지 않는다. 잘못된 값은 항목을 건너뛰거나 연접 비용을 최대로 둔다. 읽기 하나가 내는 항목은 최대 512개다. 그룹이 비용순이라 잘라도 좋은 항목이 남는다. 손상 파일이 키 하나에 드는 일을 이렇게 묶는다. `JaAsset::from_bytes(&[u8])`는 복사해서 만든다.
 - 웹은 `fetch`로 받은 바이트를 wasm 메모리로 옮겨 `Engine.withDictionary(bytes)`에 넘긴다. 엔진을 바꾸면 이전 엔진은 `free()`로 해제한다.
-- Windows는 호스트 DLL과 같은 폴더의 `nullime-ja.dict`를 엔진 DLL마다 한 번 읽기 전용으로 메모리 맵하고(`memmap2`), 그 엔진 DLL이 만든 모든 엔진이 그 `JaAsset`을 공유한다. 엔진이 다시 읽히면 새 엔진 DLL이 같은 파일을 한 번 더 맵한다. 없거나 잘못된 파일이면 `OutputDebugString`에 이유를 남기고 샘플 사전으로 동작한다. 파일은 읽기 공유만 허용하는 공유 모드(`FILE_SHARE_READ`)로 열고, memmap2가 그 핸들을 맵 수명 동안 복제해 쥔다. 그래서 맵이 살아 있는 동안 Windows가 다른 프로세스의 쓰기·삭제·이름 바꾸기용 열기를 거부하고, `StableBytes` 약속을 운영체제가 지킨다. 다른 프로세스가 이미 쓰기용으로 연 파일이면 열기가 실패해 샘플 사전으로 동작한다. 사전을 바꾸려면 입력기를 쓰는 앱을 모두 닫은 뒤 바꿔 넣는다.
+- Windows는 사전을 컴파일할 때 엔진 DLL에 넣는다. `platform/windows-engine/build.rs`가 `NULLIME_DICT`(없으면 저장소 루트의 `nullime-ja.dict`)를 고르고 `include_bytes!`로 싣는다. 사전 바이트는 DLL 이미지의 일부라 열어 두는 파일이 없고, 엔진 DLL이 만든 모든 엔진이 그 `JaAsset`을 공유한다. 사전을 바꾸려면 사전을 다시 빌드한 뒤 엔진 DLL을 다시 빌드한다. 엔진 핫 리로드로 앱을 다시 시작하지 않고 들어간다. 사전 없이 빌드하면 경고를 내고 샘플 사전으로 동작한다. 엔진 DLL은 사전만큼 커진다(전체 사전으로 약 43MB). 예전에는 빌드 폴더의 사전을 읽기 공유만 허용하는 모드로 메모리 맵했다. 그래서 입력기를 쓰는 앱이 하나라도 살아 있으면 사전을 덮어쓸 수 없었고, 한자 구역을 넣은 사전으로 바꿀 때 탐색기·Telegram 등 옛 프로세스가 끝날 때까지 막혔다(2026-12-07). 엔진 ABI의 `nullime_engine_new`는 사전 경로 인자를 그대로 받지만 쓰지 않는다. ABI 1로 빌드된 호스트가 새 엔진을 계속 읽게 하려는 것이다. 다음에 호스트를 다시 빌드할 때 이 인자를 빼고 `ABI_VERSION`을 2로 올린다(호스트 `platform/windows/src/engine.rs`의 `NewFn`과 `attach`도 함께).
 
 ## 엔진 API
 

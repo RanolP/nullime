@@ -185,13 +185,16 @@ impl TextService {
     }
 
     /// Whether the engine will want this key, and the branch that decided it.
-    /// Space/Enter/Other while composing say yes so OnKeyDown gets to commit
+    /// Space/Enter/Other/Hanja while composing say yes so OnKeyDown gets to commit
     /// first; OnKeyDown then reports the engine's real `handled`, which hands
     /// those keys on to the app (D5).
     fn decide(&self, ev: Option<&KeyEvent>) -> (bool, &'static str) {
         let Some(ev) = ev else { return (false, "bare_modifier_or_unmapped") };
         if self.composing.get() {
             (true, "composing")
+        } else if ev.key == Key::Hanja {
+            // Nothing to convert; the app may bind the key itself (D27).
+            (false, "idle_hanja")
         } else if !matches!(ev.key, Key::Char(_)) {
             (false, "idle_non_char")
         } else if ev.modifier {
@@ -211,9 +214,9 @@ impl Drop for TextService {
     }
 }
 
-fn current_key(wparam: WPARAM) -> Option<KeyEvent> {
+fn current_key(wparam: WPARAM, lparam: LPARAM) -> Option<KeyEvent> {
     let down = |vk: u16| unsafe { GetKeyState(vk as i32) } < 0;
-    map_key(wparam.0 as u16, down(VK_SHIFT.0), down(VK_CONTROL.0), down(VK_MENU.0))
+    map_key(wparam.0 as u16, ((lparam.0 as u32 >> 16) & 0xff) as u8, down(VK_SHIFT.0), down(VK_CONTROL.0), down(VK_MENU.0))
 }
 
 impl TextService_Impl {
@@ -394,7 +397,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 
     fn OnTestKeyDown(&self, context: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<BOOL> {
-        let ev = current_key(wparam);
+        let ev = current_key(wparam, lparam);
         let (eat, why) = self.decide(ev.as_ref());
         self.key_event("test_key_down", &context, wparam, lparam, ev.as_ref(), (eat, why));
         if !eat {
@@ -409,7 +412,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     }
 
     fn OnKeyDown(&self, context: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<BOOL> {
-        let ev = current_key(wparam);
+        let ev = current_key(wparam, lparam);
         let (eat, why) = self.decide(ev.as_ref());
         self.key_event("key_down", &context, wparam, lparam, ev.as_ref(), (eat, why));
         let Some(ev) = ev.filter(|_| eat) else {

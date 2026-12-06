@@ -22,6 +22,8 @@ pub enum Key {
     Down,
     /// Switches the focused segment's language (D26).
     Tab,
+    /// Converts the focused Korean segment to Hanja (D27).
+    Hanja,
     Other,
 }
 

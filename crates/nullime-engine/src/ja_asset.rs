@@ -11,10 +11,14 @@ use std::sync::Arc;
 use crate::kanji::{Connection, Dictionary, Entry, Surface};
 
 pub const MAGIC: &[u8; 8] = b"NULLIMEJ";
-pub const VERSION: u32 = 1;
+/// Version the writer emits. Version 1 (no `hanja` section) still loads; the
+/// Hanja key then finds nothing.
+pub const VERSION: u32 = 2;
+const V1_SECTIONS: usize = 8;
 
 /// Section order in the header's section table.
-pub const SECTIONS: [&str; 8] = ["license", "charmap", "trie", "groups", "entries", "pos", "surfaces", "connection"];
+pub const SECTIONS: [&str; 9] =
+    ["license", "charmap", "trie", "groups", "entries", "pos", "surfaces", "connection", "hanja"];
 pub const LICENSE: usize = 0;
 /// Sorted u32 code points of up to 254 frequent reading characters. A trie
 /// key spells a listed character as its 1-based index (one byte instead of
@@ -27,9 +31,15 @@ pub const ENTRIES: usize = 4;
 pub const POS: usize = 5;
 pub const SURFACES: usize = 6;
 pub const CONNECTION: usize = 7;
+/// Hangul reading -> Hanja candidates (D27); layout in docs/architecture.md.
+pub const HANJA: usize = 8;
 
-/// magic(8) + version(4) + unknown_id(2) + reserved(2) + 8 × (offset u32, len u32).
-pub const HEADER_LEN: usize = 16 + SECTIONS.len() * 8;
+/// magic(8) + version(4) + unknown_id(2) + reserved(2) + n × (offset u32, len u32).
+pub const HEADER_LEN: usize = header_len(VERSION);
+/// Header size of `version`: version 1 has 8 sections, version 2 has 9.
+pub const fn header_len(version: u32) -> usize {
+    16 + if version == 1 { V1_SECTIONS } else { SECTIONS.len() } * 8
+}
 pub const ENTRY_LEN: usize = 8;
 
 /// Top two bits of an entry's `surface_ref`; the low 30 bits are a byte
@@ -54,7 +64,7 @@ impl fmt::Display for AssetError {
         match self {
             AssetError::TooShort => write!(f, "file shorter than the header"),
             AssetError::BadMagic => write!(f, "not a nullime-ja.dict file (bad magic)"),
-            AssetError::UnsupportedVersion(v) => write!(f, "unsupported asset version {v}, expected {VERSION}"),
+            AssetError::UnsupportedVersion(v) => write!(f, "unsupported asset version {v}, expected 1 or {VERSION}"),
             AssetError::SectionOutOfBounds(s) => write!(f, "section `{s}` lies outside the file"),
             AssetError::Trie(e) => write!(f, "reading index: {e}"),
             AssetError::Corrupt(what) => write!(f, "corrupt asset: {what}"),
@@ -122,7 +132,7 @@ struct ConnLayout {
 pub struct JaAsset {
     owner: Owner,
     unknown_id: u16,
-    sections: [Range<usize>; 8],
+    sections: [Range<usize>; 9],
     trie: yada::DoubleArray<Section>,
     groups: usize,
     entries: usize,
@@ -151,22 +161,26 @@ impl JaAsset {
     pub fn new(bytes: impl StableBytes) -> Result<JaAsset, AssetError> {
         let owner: Owner = Arc::new(bytes);
         let b = (*owner).as_ref();
-        if b.len() < HEADER_LEN {
+        if b.len() < header_len(1) {
             return Err(AssetError::TooShort);
         }
         if &b[..8] != MAGIC {
             return Err(AssetError::BadMagic);
         }
         let version = u32_at(b, 8).unwrap_or(0);
-        if version != VERSION {
+        if version != 1 && version != VERSION {
             return Err(AssetError::UnsupportedVersion(version));
         }
+        let header = header_len(version);
+        if b.len() < header {
+            return Err(AssetError::TooShort);
+        }
         let unknown_id = u16_at(b, 12).unwrap_or(0);
-        let mut sections: [Range<usize>; 8] = Default::default();
-        for (i, name) in SECTIONS.iter().enumerate() {
+        let mut sections: [Range<usize>; 9] = Default::default();
+        for (i, name) in SECTIONS.iter().enumerate().take((header - 16) / 8) {
             let off = u32_at(b, 16 + i * 8).unwrap_or(0) as usize;
             let len = u32_at(b, 20 + i * 8).unwrap_or(0) as usize;
-            let end = off.checked_add(len).filter(|&e| e <= b.len() && off >= HEADER_LEN);
+            let end = off.checked_add(len).filter(|&e| e <= b.len() && off >= header);
             sections[i] = off..end.ok_or(AssetError::SectionOutOfBounds(name))?;
         }
         let trie_section = Section { owner: owner.clone(), range: sections[TRIE].clone() };
@@ -222,6 +236,42 @@ impl JaAsset {
     /// The license notices the converter embedded (Mozc / IPAdic / ICOT).
     pub fn license(&self) -> &str {
         std::str::from_utf8(self.section(LICENSE)).unwrap_or("")
+    }
+
+    /// Hanja for a Hangul `reading` as written in the asset (most common
+    /// first); empty when the reading is unlisted or the asset has no
+    /// `hanja` section (version 1).
+    pub fn hanja(&self, reading: &str) -> Vec<&str> {
+        let s = self.section(HANJA);
+        let Some(count) = u32_at(s, 0).map(|n| n as usize) else { return Vec::new() };
+        // Record `i` starts at its offset into the blob after the index:
+        // reading, candidate count (u8), candidates; strings are u8-length-prefixed.
+        let record = |i: usize| u32_at(s, 4 + i * 4).and_then(|o| (4 + count * 4).checked_add(o as usize));
+        let text = |at: usize| -> Option<(&str, usize)> {
+            let len = *s.get(at)? as usize;
+            Some((std::str::from_utf8(s.get(at + 1..at + 1 + len)?).ok()?, at + 1 + len))
+        };
+        let (mut lo, mut hi) = (0, count.min(s.len() / 4));
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let Some((r, after)) = record(mid).and_then(text) else { return Vec::new() };
+            match r.cmp(reading) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    let mut out = Vec::new();
+                    let Some(&n) = s.get(after) else { return out };
+                    let mut at = after + 1;
+                    for _ in 0..n {
+                        let Some((h, next)) = text(at) else { break };
+                        out.push(h);
+                        at = next;
+                    }
+                    return out;
+                }
+            }
+        }
+        Vec::new()
     }
 
     pub fn entry_count(&self) -> usize {

@@ -52,6 +52,7 @@ pub enum FfiKey {
     Up,
     Down,
     Tab,
+    Hanja,
     Other,
 }
 
@@ -115,6 +116,7 @@ impl From<FfiKey> for Key {
             FfiKey::Up => Key::Up,
             FfiKey::Down => Key::Down,
             FfiKey::Tab => Key::Tab,
+            FfiKey::Hanja => Key::Hanja,
             FfiKey::Other => Key::Other,
         }
     }
@@ -132,6 +134,7 @@ impl From<Key> for FfiKey {
             Key::Up => FfiKey::Up,
             Key::Down => FfiKey::Down,
             Key::Tab => FfiKey::Tab,
+            Key::Hanja => FfiKey::Hanja,
             Key::Other => FfiKey::Other,
         }
     }
