@@ -288,6 +288,13 @@ fn has_lone_vowel(run: &[Stroke]) -> bool {
     crate::hangul::compose(run).chars().any(|c| ('\u{314F}'..='\u{3163}').contains(&c))
 }
 
+/// The dubeolsik reading of `run` holds a syllable no corpus has (퍁 for vox).
+fn has_unseen_syllable(run: &[Stroke]) -> bool {
+    crate::hangul::compose(run)
+        .chars()
+        .any(|c| ('가'..='힣').contains(&c) && crate::hangul::ks_x_1001_index(c).is_none() && lm::ko_syllable(c).is_none())
+}
+
 impl BaselineScorer {
     /// True when `run` (typed letters and digits) can be an English word or
     /// name: it has a shifted key or a digit (an acronym, a name, an
@@ -850,6 +857,11 @@ impl Scorer for BaselineScorer {
         // listed word the language model finds rarer than random keys
         // (`wha`, -1.10) is no evidence either: after `this is` it beat 좀.
         if context == Lang::En && next.lang == Lang::Ko && (!self.believable_english(span) || self.english_reading(span) <= 0.0) {
+            0.0
+        } else if context == Lang::Ko && next.lang == Lang::En && has_unseen_syllable(span) {
+            // Korean context leans toward Korean only for keys a Korean writer
+            // finishes: `vox` reads 퍁, which no corpus holds, and after 지난
+            // the switch cost let 퍁 beat vox.
             0.0
         } else {
             self.context_switch_penalty(context, next)
