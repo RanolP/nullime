@@ -368,6 +368,11 @@ QAfmf	QA를
 APIsms	API는
 DI	DI
 Rk	까
+## acronym-then-korean-noun (an all-caps acronym glued to a Korean noun is a compound boundary, not a mid-word switch; DJzkwm was 어카즈 because the non-particle switch cost 6.9 against 3.0 for a word boundary)
+DJzkwm	DJ카즈
+PCqkd	PC방
+SNSrPwjd	SNS계정
+USBvhxm	USB포트
 ## copula-after-word (the copula after a vowel-final word drops 이 or contracts 이어 to 여, infra여야, code야, data라서)
 infradudi	infra여야
 codedudi	code여야
@@ -448,6 +453,7 @@ AIsms	AI는
 ## clipping (an unlisted 4-letter word that starts 2+ known words is a short form, not random keys)
 auth	auth
 authfmf	auth를
+dlrjs auth	이건 auth
 repo	repo
 util	util
 rkcirk	가챠가

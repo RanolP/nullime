@@ -339,13 +339,15 @@ impl BaselineScorer {
     /// since the seam (`kdb`) is no trigram either word has, and whether the
     /// tail is a dev term, whose bonus it keeps. Each part keeps 3+ letters
     /// or is a dev term, so an English word does not swallow the keys of a
-    /// short particle (`rust|no` for rustの, `merge|go` for merge해).
+    /// short particle (`rust|no` for rustの, `merge|go` for merge해). A tail
+    /// typed from 해/하 (`go`, `gk`) is the verb Korean puts after an English
+    /// word, so only a dev term may start there (`stage|gown` took 해주).
     fn compound(&self, w: &str) -> Option<(f32, bool)> {
         (3..w.len().saturating_sub(1))
             .filter_map(|i| {
                 let (head, tail) = (&w[..i], &w[i..]);
                 let dev = english::DEV_WORDS.contains(&tail);
-                (self.is_known(head) && (dev || tail.len() >= 3 && self.en_known.contains(tail))).then(|| (lm::en_word(head) + lm::en_word(tail), dev))
+                (self.is_known(head) && (dev || tail.len() >= 3 && self.en_known.contains(tail) && !tail.starts_with("go") && !tail.starts_with("gk"))).then(|| (lm::en_word(head) + lm::en_word(tail), dev))
             })
             .reduce(|a, b| if a.0 >= b.0 { a } else { b })
     }
@@ -495,6 +497,16 @@ fn lone_lowercase_capitals(text: &str) -> usize {
     opening + closing
 }
 
+/// Two or more letters all typed with Shift, one of them a key with no shifted
+/// jamo (`DJ`, `PC`, `SNS`), and not a 된소리 syllable (`RJ` in `RJfk`).
+fn acronym_run(run: &[Stroke]) -> bool {
+    let typed: String = run.iter().map(|s| s.ch.to_ascii_uppercase() as char).collect();
+    run.len() >= 2
+        && run.iter().all(|s| s.shift && s.ch.is_ascii_lowercase())
+        && (0..run.len()).any(|i| decode::foreign_shift(run, i))
+        && !tense_syllable(&typed)
+}
+
 /// `w` is Shift on q w e r t then a vowel key: one 된소리 syllable (`Em` =
 /// 뜨, `Tk` = 싸), whose capital is the double consonant's Shift. The lowercase
 /// word list (`em`, a unit) says nothing about that case form, and the Shift
@@ -554,6 +566,18 @@ fn jamo_run_cut(run: &[Stroke], next: &Candidate) -> f32 {
     } else {
         0.0
     }
+}
+
+/// A cut between two Korean syllables of one run scores them as a word end and
+/// a word start, which dodges the pair between them: `며|소` (-13.1) beat `며소`
+/// (-17.0) and took `이건 auth`. The cut pays back what it dodged.
+fn syllable_cut(run: &[Stroke], next: &Candidate) -> f32 {
+    let (Some(last), Some(first)) = (crate::hangul::compose(run).chars().last(), next.text.chars().next()) else { return 0.0 };
+    if lm::ko_pair(None, Some(last)).is_none() || lm::ko_pair(None, Some(first)).is_none() {
+        return 0.0;
+    }
+    let split = KO_END_WEIGHT * lm::ko_pair(Some(last), None).unwrap_or(0.0) + korean_char_logp(None, first);
+    (split - korean_char_logp(Some(last), first)).max(0.0)
 }
 
 /// Lone jamo typed as runs of one repeated key, each run 2+ keys (ㅋㅋㅋ,
@@ -756,8 +780,12 @@ impl Scorer for BaselineScorer {
         // the start of a Korean word, so the switch costs what any other does.
         if prev == Lang::En && next.lang == Lang::Ko && base < 0.0 && (!self.believable_english(run) || vowel_copula_after_consonant(run, next)) {
             MID_WORD_SWITCH
+        } else if prev == Lang::En && next.lang == Lang::Ko && base > CONTEXT_SWITCH && acronym_run(run) && !strokes.first().is_some_and(|s| s.shift) {
+            // An all-caps acronym glued to a Korean noun (`DJ|카즈`, `PC|방`) is
+            // a compound boundary: a word-boundary switch, not a mid-word one.
+            CONTEXT_SWITCH
         } else if prev == Lang::Ko && next.lang == Lang::Ko {
-            base + jamo_run_cut(run, next)
+            base + jamo_run_cut(run, next) + syllable_cut(run, next)
         } else {
             base
         }
