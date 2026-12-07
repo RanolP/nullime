@@ -198,6 +198,8 @@ iOS	iOS
 GitHub	GitHub
 JavaScript	JavaScript
 getElementById	getElementById
+scrollTo	scrollTo
+scrollBy	scrollBy
 ## ko-join
 # A trailing consonant joins the syllable before it; two Korean spans read like the joined keys (was 로ㅇ).
 fhd	롱
@@ -234,6 +236,10 @@ rkcirk	가챠가
 cirk	챠가
 rkci	가챠
 rkcifmf	가챠를
+# A syllable outside KS X 1001 scores by how often the web writes it (ko_syllable.bin):
+# 됬 and 똠 are written, 먛 never is, so aigw stays English.
+aigw	aigw
+ehlTek	됬다
 ## ko-loanword-en-tail
 tmffor	슬랙
 qmffor	블랙

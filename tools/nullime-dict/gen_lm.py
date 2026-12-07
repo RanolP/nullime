@@ -4,7 +4,7 @@
 
 Downloads the corpora into <dir> (kept out of the repository) unless they are
 already there, prints their SHA-256, and writes
-crates/nullime-engine/data/ko_bigram.bin, ko_particle.txt,
+crates/nullime-engine/data/ko_bigram.bin, ko_syllable.bin, ko_particle.txt,
 en_trigram.bin and ja_bigram.bin.
 Standard library only.
 """
@@ -16,6 +16,7 @@ import hashlib
 import math
 import pathlib
 import re
+import tarfile
 import urllib.request
 import zipfile
 
@@ -25,6 +26,9 @@ SOURCES = {
     # 국립국어원 「현대 국어 사용 빈도 조사」 결과 파일(텍스트 파일), 2002.
     "nikl_freq_2002.zip": "https://www.korean.go.kr/common/download.do?file_path=etcData"
     "&c_file_name=0907a2ca-3391-47e8-8216-8867c22add5a_0.zip&o_file_name=freq.zip",
+    # Leipzig Corpora Collection, Korean web text 2020 (1M sentences): web
+    # text holds the syllables outside KS X 1001 people do write (똠, 햏).
+    "kor-kr_web_2020_1M.tar.gz": "https://downloads.wortschatz-leipzig.de/corpora/kor-kr_web_2020_1M.tar.gz",
 }
 # Mozc OSS dictionary at the commit tools/nullime-dict builds the assets from
 # (MOZC_COMMIT in src/main.rs); only the readings are used.
@@ -38,6 +42,7 @@ for _f in MOZC_FILES:
 EXPECTED = {
     "kor_sentences.tsv.bz2": "453d31fcd3e0b70b113f18048d143352dc2582a5aeb5981c50eb2f0246ef652c",
     "eng_sentences.tsv.bz2": "3b5b3ecfcac5037b09f81ef048fa16fedc4d24838db5b6fbeedca1dfab374cbf",
+    "kor-kr_web_2020_1M.tar.gz": "d195fbb5652d0755da01141fe465c4514b319aa90c035073bb3febe428c50ebb",
     "nikl_freq_2002.zip": "fde8b3b47979b7f1273fa423cfe4bfb3298715d831d651ad9fae320e94193d4a",
     "mozc_dictionary00.txt": "9e07ce292932c4fff327ed8cb06274c09acca556bd8bdf7c7ef1f6173eae3b61",
     "mozc_dictionary01.txt": "836fd5fd8399510de0d8ef7b33be913cca6bbaee7b712cc8045fba03f4c75a89",
@@ -224,6 +229,41 @@ def korean_bigram(cache, tatoeba=None, nikl=None, min_weight=None):
     return bytes(out)
 
 
+# The syllable unigram (ko_syllable.bin): one cost byte per syllable 가..힣,
+# KO_SYLLABLE_UNSEEN for one seen fewer than KO_SYLLABLE_MIN times, since a
+# web corpus holds a few typos of any shape: of the 337 syllables outside
+# KS X 1001 in it, 217 appear once and are mostly mojibake (괣, 퐙), while
+# 똠 and 뷁 appear twice. Leipzig alone, so the table has one pinned source.
+KO_SYLLABLE_UNSEEN = 255
+KO_SYLLABLE_MIN = 2
+
+
+def leipzig_words(path):
+    """(word, frequency) for each Hangul run of the corpus's word list."""
+    with tarfile.open(path) as t:
+        member = next(m for m in t.getmembers() if m.name.endswith("-words.txt"))
+        for line in t.extractfile(member).read().decode("utf-8", "replace").splitlines():
+            p = line.split("\t")
+            if len(p) >= 3 and p[2].isdigit():
+                for w in re.findall("[가-힣]+", p[1]):
+                    yield w, int(p[2])
+
+
+def korean_syllables(cache):
+    counts = collections.Counter()
+    for w, n in leipzig_words(cache / "kor-kr_web_2020_1M.tar.gz"):
+        for c in w:
+            counts[c] += n
+    total = sum(counts.values())
+    out = bytearray()
+    for code in range(0xAC00, 0xD7A4):
+        k = counts[chr(code)]
+        out.append(min(KO_SYLLABLE_UNSEEN - 1, round(-math.log(k / total) * SCALE)) if k >= max(1, KO_SYLLABLE_MIN) else KO_SYLLABLE_UNSEEN)
+    seen = sum(1 for b in out if b != KO_SYLLABLE_UNSEEN)
+    print(f"ko syllables: {seen} of 11172 seen, {total} tokens")
+    return bytes(out)
+
+
 def witten_bell(counts, ctx_of, lower):
     # Interpolated Witten-Bell: P = (c(h,w) + T(h) P_lower(w)) / (c(h) + T(h)).
     ctx_total = collections.Counter()
@@ -323,6 +363,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     tables = [
         ("ko_bigram.bin", korean_bigram(args.cache)),
+        ("ko_syllable.bin", korean_syllables(args.cache)),
         ("ko_particle.txt", particles(args.cache / "nikl_freq_2002.zip")),
         ("en_trigram.bin", english(args.cache)),
         ("ja_bigram.bin", japanese(args.cache)),

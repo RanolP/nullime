@@ -20,6 +20,12 @@ const KO_UNIGRAM: usize = 0;
 const KO_BACKOFF: usize = KO_SYMBOLS;
 const KO_OFFSETS: usize = 2 * KO_SYMBOLS;
 const KO_ENTRIES: usize = KO_OFFSETS + 4 * (KO_SYMBOLS + 1);
+/// Unigram cost of every Hangul syllable, `KO_SYLLABLE[c - '가']`, counted over
+/// all 11172 so a syllable outside the 2350 that people do write (똠) is told
+/// apart from one nobody writes (먛). `KO_UNSEEN` marks a syllable the corpora
+/// never held often enough to trust.
+static KO_SYLLABLE: &[u8; 11172] = include_bytes!("../data/ko_syllable.bin");
+const KO_UNSEEN: u8 = 255;
 /// `EN_TRIGRAM[(a * 27 + b) * 27 + c]` is P(c | a b) over a-z and the word
 /// boundary (26).
 static EN_TRIGRAM: &[u8; 19683] = include_bytes!("../data/en_trigram.bin");
@@ -173,6 +179,14 @@ fn ko_cost(a: usize, b: usize) -> u32 {
 /// KS X 1001's 2350.
 pub fn ko_pair(prev: Option<char>, c: Option<char>) -> Option<f32> {
     Some(-(ko_cost(ko_symbol(prev)?, ko_symbol(c)?) as f32) / SCALE)
+}
+
+/// ln P of the syllable `c` on its own, over every syllable people write;
+/// `None` for a syllable the corpora did not hold (or for a non-syllable).
+pub fn ko_syllable(c: char) -> Option<f32> {
+    let i = (c as u32).checked_sub('가' as u32)? as usize;
+    let cost = *KO_SYLLABLE.get(i)?;
+    (cost != KO_UNSEEN).then(|| -(cost as f32) / SCALE)
 }
 
 /// ln P that Korean text goes on from `c`, its last character so far, after

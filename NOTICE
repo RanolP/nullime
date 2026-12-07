@@ -8,9 +8,9 @@ redistributing a built asset redistributes that data under the notices
 below; each asset also carries the dictionary's README.txt notices in its
 license section.
 
-The engine embeds four language-model tables,
-crates/nullime-engine/data/ko_bigram.bin, ko_particle.txt,
-en_trigram.bin and ja_bigram.bin, built by
+The engine embeds five language-model tables,
+crates/nullime-engine/data/ko_bigram.bin, ko_syllable.bin,
+ko_particle.txt, en_trigram.bin and ja_bigram.bin, built by
 tools/nullime-dict/gen_lm.py from the sources below. They hold quantized
 frequency statistics; ko_particle.txt also lists the particle forms from
 the survey's 조사 list. No sentences from the sources are included.
@@ -47,6 +47,21 @@ Language's 2002 frequency survey result files
 (https://www.kogl.or.kr/info/licenseType1.do)
 음절 빈도는 원자료의 단어·조사·어미·고유명사 빈도에서, 조사 빈도는 원자료의
 조사 빈도에서 가공하여 산출한 것이다.
+
+===============================================================================
+Leipzig Corpora Collection (https://wortschatz.uni-leipzig.de)
+
+ko_syllable.bin is derived from the word frequency list of the Korean web
+corpus kor-kr_web_2020_1M
+(https://downloads.wortschatz-leipzig.de/corpora/kor-kr_web_2020_1M.tar.gz).
+The text corpora offered for download are made available under the
+Creative Commons licence CC BY
+(https://creativecommons.org/licenses/by/4.0/; terms at
+https://wortschatz.uni-leipzig.de/en/usage). D. Goldhahn, T. Eckart and
+U. Quasthoff: Building Large Monolingual Dictionaries at the Leipzig
+Corpora Collection: From 100 to 200 Languages. LREC 2012. The table is a
+modified (statistically derived) form of that work: one quantized
+frequency per Hangul syllable.
 
 ===============================================================================
 Mozc (https://github.com/google/mozc/blob/a4541df29db443b49f81cf54665873b68fde9efa/LICENSE)

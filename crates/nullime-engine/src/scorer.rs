@@ -128,9 +128,14 @@ pub struct BaselineScorer {
 /// a language model's ln P into a log-likelihood ratio, so a Korean and an
 /// English reading of the same keys compare directly.
 const RANDOM_KEY: f32 = 3.2580965;
-/// ln P of a syllable outside KS X 1001's 2350, below every syllable in the
-/// table (the rarest is about -14.7).
+/// Ceiling of a syllable outside KS X 1001's 2350 that the corpora hold
+/// (`lm::ko_syllable`): below every syllable in the bigram table (the rarest
+/// is about -14.7), so a frequent one (됬) never outranks a listed pair.
 const KO_RARE_SYLLABLE: f32 = -15.0;
+/// ln P of a syllable no corpus holds (먛, 쀍): no Korean writer types it, so
+/// it sits well under a seen one. `aigw` read as 먛ㅈ led English by 4.6 at
+/// the old flat -15.
+const KO_UNSEEN_SYLLABLE: f32 = -22.0;
 /// Floor of a syllable inside the 2350 after its context: the bigram runs to
 /// -17 and -18.5 for loanword syllables like 챠, below a syllable outside the
 /// table, so the floor is the lone-jamo cost.
@@ -417,7 +422,14 @@ impl BaselineScorer {
         let [a, b, c, d] = self.base_terms(strokes, candidate, rank);
         let non_en = candidate.lang != Lang::En;
         let ident = if non_en && decode::identifier_inside(strokes) { -IDENTIFIER_NON_ENGLISH } else { 0.0 };
-        let case = if non_en && (0..strokes.len()).any(|i| decode::foreign_shift(strokes, i)) { -SHIFT_NON_KOREAN } else { 0.0 };
+        // Romaji has no shifted keys at all, so a Japanese span pays for any
+        // capital: `scrollTo` read its `To` as the particle と.
+        let shifted = match candidate.lang {
+            Lang::En => false,
+            Lang::Ko => (0..strokes.len()).any(|i| decode::foreign_shift(strokes, i)),
+            Lang::Ja => strokes.iter().any(|s| s.shift && s.ch.is_ascii_lowercase()),
+        };
+        let case = if shifted { -SHIFT_NON_KOREAN } else { 0.0 };
         [a, b, c, d, ("identifier", ident), ("case", case)]
     }
 
@@ -437,7 +449,9 @@ impl BaselineScorer {
     /// as a particle. Particles are hiragana, so the candidate's text is its
     /// reading.
     fn japanese_after_word(&self, strokes: &[Stroke], next: &Candidate) -> f32 {
-        if !JA_PARTICLES.contains(&next.text.as_str()) {
+        // Particles are typed without Shift: a capital opens a camelCase part
+        // (`scrollTo`), and the particle reading would refund its `case` charge.
+        if !JA_PARTICLES.contains(&next.text.as_str()) || strokes.iter().any(|s| s.shift) {
             return MID_WORD_PARTICLE - JA_NON_PARTICLE.ln();
         }
         let general = lm::ja_reading(&next.text);
@@ -574,10 +588,13 @@ fn is_jamo_run(text: &str) -> bool {
 
 /// ln P of one Hangul character after `prev` (the syllable before it in the
 /// same run, `None` at a word start): the bigram inside KS X 1001's 2350,
-/// a flat cost for other syllables and for lone jamo, 0 for anything else.
+/// the syllable unigram for other syllables, a flat cost for lone jamo, 0 for
+/// anything else.
 fn korean_char_logp(prev: Option<char>, c: char) -> f32 {
     match c {
-        '가'..='힣' => lm::ko_pair(prev, Some(c)).map_or(KO_RARE_SYLLABLE, |p| p.max(KO_RARE_PAIR)),
+        '가'..='힣' => lm::ko_pair(prev, Some(c))
+            .map(|p| p.max(KO_RARE_PAIR))
+            .unwrap_or_else(|| lm::ko_syllable(c).map_or(KO_UNSEEN_SYLLABLE, |p| p.min(KO_RARE_SYLLABLE))),
         _ if hangul::is_lone_jamo(c) => KO_LONE_JAMO,
         _ => 0.0,
     }
