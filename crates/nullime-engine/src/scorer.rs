@@ -280,6 +280,14 @@ impl Default for BaselineScorer {
     }
 }
 
+/// The dubeolsik reading of `run` has a vowel standing without an initial
+/// consonant (`idleio` -> ㅑ이댜ㅐ). A Korean writer never types that, so the
+/// keys are English (`idleio|면`). A lone consonant is normal: it joins the
+/// next syllable.
+fn has_lone_vowel(run: &[Stroke]) -> bool {
+    crate::hangul::compose(run).chars().any(|c| ('\u{314F}'..='\u{3163}').contains(&c))
+}
+
 impl BaselineScorer {
     /// True when `run` (typed letters and digits) can be an English word or
     /// name: it has a shifted key or a digit (an acronym, a name, an
@@ -290,6 +298,7 @@ impl BaselineScorer {
         run.len() < EN_BELIEVABLE_MIN_KEYS
             || !tense_syllable(&typed)
                 && (run.iter().any(|s| s.shift || s.ch.is_ascii_digit())
+                    || has_lone_vowel(run)
                     || self.is_known(String::from_utf8_lossy(&run.iter().map(|s| s.ch).collect::<Vec<u8>>()).as_ref()))
     }
 

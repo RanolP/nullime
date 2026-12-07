@@ -459,3 +459,12 @@ dlrjs gosms	이건 go는
 djsdj rmsms	언어 그는
 dlrjs gotj	이건 해서
 dlrjs rustfmf	이건 rust를
+
+## rare-en-word-vs-ko (a rare listed name is no evidence of English: shem is 노드 on dubeolsik)
+# shem sat in en_words.txt as a Biblical name and beat 노드 by 3.6
+shem	노드
+shemrk	노드가
+
+## en+ko-conditional (a Korean-looking tail after an identifier: lone vowel in the reading marks English)
+# idleio reads ㅑ이댜ㅐ, so it is English and 면 is the ending after it
+idleioaus	idleio면
