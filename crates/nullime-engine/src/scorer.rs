@@ -563,6 +563,9 @@ fn jamo_run_cut(run: &[Stroke], next: &Candidate) -> f32 {
     let jamo_next = next.text.chars().next().is_some_and(hangul::is_lone_jamo) && !is_jamo_run(&next.text);
     if n >= 2 && hangul::is_lone_jamo(last) && jamo_next {
         KO_JAMO_RUN - KO_LONE_JAMO * n as f32
+    } else if jamo_next && is_jamo_run(&before.iter().collect::<String>()) {
+        // The same for a listed abbreviation: ㅈㅅ|ㄹ took `wtf`.
+        KO_JAMO_RUN - KO_LONE_JAMO * before.len() as f32
     } else {
         0.0
     }
