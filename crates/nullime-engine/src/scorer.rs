@@ -562,6 +562,14 @@ fn vowel_copula_after_consonant(run: &[Stroke], next: &Candidate) -> bool {
     next.lang == Lang::Ko && !vowel && lm::ko_particle(word).is_some() && lm::ko_particle_after(word, false).is_none()
 }
 
+/// `run` and the particle keys after it read together as one registered
+/// Korean word: `goeh` is 해도, not go|도. The dictionary bonus skips a bound
+/// form at a word's start, so without this the particle discount won.
+fn reads_as_ko_dict_word(run: &[Stroke], strokes: &[Stroke]) -> bool {
+    let keys: Vec<Stroke> = run.iter().chain(strokes).copied().collect();
+    lm::ko_dict(&crate::hangul::compose(&keys)).is_some()
+}
+
 /// A jamo run is one token only as a word of its own (the `(Ko, Ko)` arm of
 /// `mid_word_switch_penalty` for one after a syllable). Lone jamo right after
 /// it (ㄴㄴ|ㄷ for `sse`) take back its discount: the cut only dodged the
@@ -795,7 +803,11 @@ impl Scorer for BaselineScorer {
         // The particle discount (base < 0) is for a particle after a real word.
         // After letters that are no English word the same keys are as likely
         // the start of a Korean word, so the switch costs what any other does.
-        if prev == Lang::En && next.lang == Lang::Ko && base < 0.0 && (!self.believable_english(run) || vowel_copula_after_consonant(run, next)) {
+        if prev == Lang::En
+            && next.lang == Lang::Ko
+            && base < 0.0
+            && (!self.believable_english(run) || vowel_copula_after_consonant(run, next) || reads_as_ko_dict_word(run, strokes))
+        {
             MID_WORD_SWITCH
         } else if prev == Lang::En && next.lang == Lang::Ko && base > CONTEXT_SWITCH && acronym_run(run) && !strokes.first().is_some_and(|s| s.shift) {
             // An all-caps acronym glued to a Korean noun (`DJ|카즈`, `PC|방`) is
