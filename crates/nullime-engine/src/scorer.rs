@@ -218,6 +218,10 @@ const SEGMENT_PENALTY: f32 = 1.5;
 // word into pieces that each score well alone: `Signing` -> 냐후|in|g,
 // `sushi` -> s|us|hi, `Testing` -> Test|in|g.
 const MID_WORD_SWITCH: f32 = 5.0;
+// Hangul and kana inside one run of letters: no writer glues the two scripts
+// without a space. At MID_WORD_SWITCH, after 지난 the keys of `audio-to-midi`
+// read 명|異オートーみぢ and beat the English word by 0.3.
+const KO_JA_GLUED: f32 = 10.0;
 // An English run shorter than this many keys keeps the cheap particle switch
 // without being a known word: a lone letter is no evidence either way, and the
 // engine starts a new composition after digits, so `30mWma` (30m쯤) reaches the
@@ -828,6 +832,7 @@ impl Scorer for BaselineScorer {
             // syllable (아|ㄴㄴ for 안ㄴ) it costs what scattered jamo do.
             (Lang::Ko, Lang::Ko) if is_jamo_run(&next.text) => KO_JAMO_RUN - KO_LONE_JAMO * next.text.chars().count() as f32,
             (Lang::Ko, Lang::Ko) | (Lang::Ja, Lang::Ja) => 0.0,
+            (Lang::Ko, Lang::Ja) | (Lang::Ja, Lang::Ko) => KO_JA_GLUED,
             _ => MID_WORD_SWITCH,
         }
     }

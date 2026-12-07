@@ -283,6 +283,8 @@ vibe-infraeh	vibe-infra도
 next-authdp	next-auth에
 kube-proxy	kube-proxy
 kube-proxyrk	kube-proxy가
+audio-to-midi	audio-to-midi
+wlsks audio-to-midi	지난 audio-to-midi
 
 ## jamo-glued-to-latin (a run read as bare jamo glued to English letters or kana, ㅏ|st, ハンド|ㄹㄹ, reads whole as English, listed or not)
 uuid	uuid
