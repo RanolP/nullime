@@ -1,37 +1,13 @@
 //! UniFFI surface of the NullIME engine for the macOS input method
 //! (platform/macos). The engine crate stays free of UniFFI; these are mirrors.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
-use nullime_engine::ja_asset::JaAsset;
-use nullime_engine::{Candidate, Engine, Key, KeyEvent, Lang, Preedit, Response, Segment};
+mod engine;
+
+use nullime_types::{Candidate, Key, KeyEvent, Lang, Preedit, Response, Segment};
 
 uniffi::setup_scaffolding!();
-
-/// Loaded once per process: the IMK input method is one process for every app.
-static ASSET: OnceLock<JaAsset> = OnceLock::new();
-
-/// Reads the Japanese dictionary asset at `path` into memory once. Returns a
-/// status line for logging; on failure engines fall back to the sample dictionary.
-#[uniffi::export]
-pub fn load_dictionary(path: String) -> String {
-    if let Some(asset) = ASSET.get() {
-        return format!("dictionary already loaded: {} entries", asset.entry_count());
-    }
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) => return format!("sample dictionary: cannot read {path}: {e}"),
-    };
-    let len = bytes.len();
-    match JaAsset::new(bytes) {
-        Ok(asset) => {
-            let entries = asset.entry_count();
-            let _ = ASSET.set(asset);
-            format!("dictionary loaded: {path} ({len} bytes, {entries} entries)")
-        }
-        Err(e) => format!("sample dictionary: invalid asset {path}: {e:?}"),
-    }
-}
 
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FfiLang {
@@ -186,47 +162,41 @@ impl From<Response> for FfiResponse {
     }
 }
 
-/// One engine per text-input client; all share the process-wide dictionary.
+/// One engine per text-input client; the loader is shared across clients.
 #[derive(uniffi::Object)]
 pub struct NullEngine {
-    engine: Mutex<OwnedEngine>,
+    engine: Mutex<engine::EngineHandle>,
 }
-
-/// `Engine` holds `Box<dyn Interpreter>` without a `Send` bound. The engine crate has
-/// no Rc, thread-local or other shared non-atomic state (the dictionary is an Arc),
-/// and this wrapper is only reached through the Mutex, so moving it between threads is sound.
-struct OwnedEngine(Engine);
-unsafe impl Send for OwnedEngine {}
 
 #[uniffi::export]
 impl NullEngine {
-    /// Uses the dictionary from `load_dictionary` when it succeeded, else the sample one.
     #[uniffi::constructor]
     pub fn new() -> Self {
-        let engine = match ASSET.get() {
-            Some(asset) => Engine::with_ja_dictionary(asset.clone()),
-            None => Engine::new(),
-        };
-        NullEngine { engine: Mutex::new(OwnedEngine(engine)) }
+        Self { engine: Mutex::new(engine::EngineHandle::new()) }
     }
 
     pub fn key(&self, ev: FfiKeyEvent) -> FfiResponse {
-        self.lock().0.key(ev.into()).into()
+        self.lock().key(ev.into()).into()
     }
 
     pub fn reset(&self) -> FfiResponse {
-        self.lock().0.reset().into()
+        self.lock().reset().into()
     }
 
     pub fn set_context(&self, before_cursor: String) {
-        self.lock().0.set_context(&before_cursor);
+        self.lock().set_context(&before_cursor);
     }
 }
 
 impl NullEngine {
-    fn lock(&self) -> std::sync::MutexGuard<'_, OwnedEngine> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, engine::EngineHandle> {
         self.engine.lock().unwrap_or_else(|p| p.into_inner())
     }
+}
+
+#[uniffi::export]
+pub fn engine_status() -> String {
+    engine::status()
 }
 
 // macOS virtual key codes (HIToolbox Events.h, kVK_*).

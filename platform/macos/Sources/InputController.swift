@@ -1,5 +1,9 @@
 import Cocoa
 import InputMethodKit
+import os
+
+/// NSLog arguments show as <private> in the unified log; this does not.
+private let engineLog = Logger(subsystem: "dev.nullime.inputmethod", category: "engine")
 
 private let notFound = NSRange(location: NSNotFound, length: NSNotFound)
 /// UTF-16 units of text before the caret handed to the engine as context.
@@ -9,6 +13,7 @@ private let contextLength = 32
 @objc(NullIMEInputController)
 class InputController: IMKInputController {
     private let engine = NullEngine()
+    private var lastEngineStatus = ""
     /// Mirrors `Response.preedit != nil` of the last engine reply (see TextService::decide).
     private var composing = false
     /// The previous key went to the app and the engine saw it, so the engine's
@@ -23,6 +28,13 @@ class InputController: IMKInputController {
     }
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        defer {
+            let status = engineStatus()
+            if status != lastEngineStatus {
+                engineLog.notice("NullIME: \(status, privacy: .public)")
+                lastEngineStatus = status
+            }
+        }
         guard let event, event.type == .keyDown, let client = sender as? (IMKTextInput & NSObjectProtocol) else { return false }
         // Password fields turn on secure event input. NullIME is ASCII-capable
         // (Latn in its repertoire), so macOS keeps it selected there; type the

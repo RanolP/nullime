@@ -253,6 +253,8 @@ regsvr32 /u "%CD%\target\release\nullime_windows.dll"
 
 ### 엔진 핫 리로드
 
+`crates/nullime-engine-host`가 Windows와 macOS 호스트의 엔진 로더를 공유한다. 각 호스트는 라이브러리 열기, 심볼 조회, 원본·캐시·사전 경로, 로그만 제공한다. 사본 정리에서는 현재 프로세스가 읽은 이미지를 보존한다.
+
 TSF가 쥔 COM 객체(텍스트 서비스, 후보 창)는 앱이 살아 있는 동안 바꿀 수 없다. 그래서 TSF를 다루는 호스트(`nullime_windows.dll`)와 엔진(`nullime_windows_engine.dll`, `platform/windows-engine`)을 나누고, 엔진만 실행 중에 바꾼다.
 
 - 경계는 C 함수다: `nullime_abi_version`, `nullime_engine_new`(사전 경로를 받고 사전 설명을 돌려준다), `nullime_engine_key`, `nullime_engine_reset`, `nullime_engine_set_context`, `nullime_engine_free`. `KeyEvent`와 `Response`는 JSON(`crates/nullime-types`의 serde 형식)으로 넘긴다. 출력은 호출자가 준 콜백에 호출 동안만 빌려준다. 그래서 두 DLL은 Rust 레이아웃도 할당자도 공유하지 않는다. 함수 모양이나 JSON이 바뀌면 `ABI_VERSION`을 올린다. 버전이 다른 엔진 DLL은 읽지 않고 이유를 로그에 남긴다.
@@ -295,17 +297,18 @@ cargo run -p nullime-replay -- <trace.jsonl> --timeline
 
 ## macOS
 
-`platform/macos`는 InputMethodKit 입력기 `NullIME.app`(번들 ID `dev.ranolp.inputmethod.NullIME`, 연결 이름 `dev.ranolp.inputmethod.NullIME_Connection`)이다. 엔진은 `crates/nullime-ffi`가 UniFFI로 내보낸다. Windows 포트와 같은 동작을 낸다.
+`platform/macos`는 InputMethodKit 입력기 `NullIME.app`(번들 ID `dev.ranolp.inputmethod.NullIME`, 연결 이름 `dev.ranolp.inputmethod.NullIME_Connection`)이다. 호스트는 `crates/nullime-ffi`가 UniFFI로 내보낸다. 엔진은 `platform/windows-engine`의 C ABI를 통해 동적으로 읽는다. Windows 포트와 같은 동작을 낸다.
 
-- `crates/nullime-ffi`는 `NullEngine`(Mutex로 감싼 `Engine`: `key`, `reset`, `set_context`), `load_dictionary(path)`, `map_keycode(...)`와 `Response`·`KeyEvent`의 미러 타입을 내보낸다. 엔진 크레이트에는 UniFFI를 넣지 않는다.
-- 모듈: `main.swift`(사전 읽기, `IMKServer` 시작), `InputController.swift`(`IMKInputController` 하위 클래스: 키 처리와 `Response` 반영), `CandidatePanel.swift`(후보 창).
+- `crates/nullime-ffi`는 `NullEngine`(Mutex로 감싼 동적 엔진: `key`, `reset`, `set_context`), `engine_status()`, `map_keycode(...)`와 `Response`·`KeyEvent`의 미러 타입을 내보낸다. 엔진 크레이트에는 UniFFI를 넣지 않는다.
+- 모듈: `main.swift`(`IMKServer` 시작), `InputController.swift`(`IMKInputController` 하위 클래스: 키 처리와 `Response` 반영), `CandidatePanel.swift`(후보 창).
 - 키는 글자가 아니라 가상 키 코드(`kVK_ANSI_*`)로 `map_keycode`에 넘겨 US QWERTY 키로 바꾼다. 그래서 OS 자판 배열과 무관하다. 규칙은 Windows 키맵과 같다: 영문자는 소문자 + `shift`, 숫자·문장부호는 Shift가 적용된 문자, Shift·Ctrl·Option·Command·Caps Lock·Fn만 누른 것은 `None`, 모르는 키는 `Key::Other`, `modifier`는 Control, Option, Command 중 하나다.
 - 보안 입력(`IsSecureEventInputEnabled`, 비밀번호 칸)이 켜져 있으면 조합하지 않고 키를 그대로 앱에 넘긴다. NullIME은 `Latn`을 포함해 ASCII 입력 가능 소스라서 macOS가 비밀번호 칸에서도 바꾸지 않는다. 보안 입력은 시스템 전체 상태라 터미널의 "보안 키보드 입력"을 켜 두면 그동안 모든 앱에서 조합이 꺼진다.
 - 조합 중이 아니면 수식키 없는 영문자만 엔진에 넘기고 나머지는 앱이 받는다(`false` 반환). 앱으로 가는 수식키 없는 Char·Space·Enter도 엔진에 넘겨 문맥(기호 문맥)을 갱신한다. Space는 확정 텍스트 뒤에 공백을 붙여 `insertText` 한 번으로 넣고 키는 먹는다. Enter 등은 확정한 뒤 `false`를 돌려줘 앱이 키를 받는다 (D5).
 - 조합 창은 `setMarkedText`로 그린다. 칸마다 밑줄을 긋고 포커스된 칸은 굵게 긋는다. 캐럿은 `preedit.cursor`(글자 수)를 UTF-16 오프셋으로 바꾼 값이다. 캐럿이 조합 중간에 있으면 그 자리에 `│`를 조합 창 글자로 넣어 보여 준다(확정 텍스트에는 들어가지 않는다): Firefox와 Rex(Ghostty 렌더러)는 `selectionRange` 캐럿을 그리지 않고 조합 끝에 커서를 둔다. 조합이 시작될 때 `selectedRange` 앞 최대 32 UTF-16 단위를 `set_context`로 넘긴다. 직전 키를 그렇게 엔진에 넘겼고 캐럿이 그 자리(또는 한 칸 뒤)에 있으면 건너뛴다: 앱이 그 키가 들어가기 전 텍스트를 돌려줘 `:q`가 `:ㅂ`로 보였다. 캐럿이 다른 곳이면 클릭으로 옮긴 것이라 앱 텍스트를 다시 읽는다.
 - `commitComposition`과 `deactivateServer`는 `reset()`의 확정 텍스트를 넣고 조합 창과 후보 창을 닫는다.
 - 후보 창은 포커스를 가져가지 않는 `NSPanel`(`.nonactivatingPanel`, 레벨 `.popUpMenu`)이다. `attributes(forCharacterIndex:lineHeightRectangle:)`로 얻은 포커스된 칸의 줄 아래에 뜨고, 9개씩 쪽을 나눠 보여준다.
-- 입력기는 모든 앱이 한 프로세스를 같이 쓴다. 그래서 사전 `nullime-ja.dict`는 시작할 때 `Resources/`에서 한 번 `Vec<u8>`로 읽고(메모리 맵을 쓰지 않는다), 모든 `NullEngine`이 그 `JaAsset`을 공유한다. 없거나 잘못된 파일이면 `NSLog`에 이유를 남기고 샘플 사전으로 동작한다. 사전을 바꾸려면 입력기 프로세스를 다시 시작한다.
+- 입력기는 모든 앱이 한 프로세스를 같이 쓴다. 엔진은 `~/Library/Application Support/NullIME/libnullime_windows_engine.dylib`를 우선한다. 파일이 없으면 번들의 `Contents/Frameworks/libnullime_windows_engine.dylib`를 읽는다. 사전은 엔진 안에 포함된다. 호스트는 엔진을 정적으로 링크하지 않는다.
+- 엔진은 `~/Library/Caches/NullIME/engine/engine-<수정 시각>-<크기>.dylib`로 복사한 뒤 `dlopen`으로 읽는다. 조합 중이 아닐 때 다음 키 직전에 원본을 확인한다. 확인 간격은 500 ms다. 수정 후 1초가 지난 파일만 교체한다. 커서 앞 마지막 64글자를 새 엔진에 전달한다. 옛 라이브러리는 해제하지 않는다. 이 프로세스가 읽지 않은 옛 사본만 삭제한다. 엔진이 없으면 키를 앱에 넘긴다. ABI 버전 불일치와 읽기 실패는 로그에 남는다. `engine_status()`는 최근 읽기 상태를 반환한다.
 
 ### 빌드와 설치
 
@@ -313,13 +316,19 @@ cargo run -p nullime-replay -- <trace.jsonl> --timeline
 scripts/build-macos.sh
 ```
 
-산출물은 `target/macos/NullIME.app`이다. 순서는 `cargo build --release -p nullime-ffi`(`aarch64-apple-darwin`, `x86_64-apple-darwin` 타깃이 설치돼 있으면 함께), 같은 크레이트의 `uniffi-bindgen`으로 Swift 바인딩 생성(`target/macos/gen`), `swiftc`로 컴파일·링크, 번들 조립, `codesign`이다. 번들에 넣을 사전은 `NULLIME_DICT`(기본 저장소 루트의 `nullime-ja.dict`)이고 없으면 넣지 않는다. 서명은 `SIGN_IDENTITY`(기본 `-`, ad-hoc)다.
+산출물은 `target/macos/NullIME.app`이다. 순서는 `cargo build --release -p nullime-windows-engine -p nullime-ffi`(`aarch64-apple-darwin`, `x86_64-apple-darwin` 타깃이 설치돼 있으면 함께), 같은 크레이트의 `uniffi-bindgen`으로 Swift 바인딩 생성(`target/macos/gen`), `swiftc`로 컴파일·링크, 번들 조립, `codesign`이다. 엔진 dylib도 같은 아키텍처로 빌드한다. 두 아키텍처면 `lipo`로 합친다. 엔진은 `Contents/Frameworks`에 서명 후 넣는다. 서명은 `SIGN_IDENTITY`(기본 `-`, ad-hoc)다.
 
 ```sh
 scripts/build-macos.sh --install
 ```
 
-`--install`은 실행 중인 NullIME을 끝내고 `~/Library/Input Methods/NullIME.app`으로 복사한다. 입력 소스를 처음 켜려면 로그아웃했다가 다시 들어와야 할 수 있다. 시스템 설정 > 키보드 > 입력 소스 > 편집 > + 에서 한국어(또는 목록의 NullIME)를 골라 추가한다. 입력 소스 언어 태그는 `ko`다. 문자 집합은 Latn, Hang, Hira, Kana, Hani다.
+`--install`은 엔진을 Application Support 경로에 임시 파일과 rename으로 교체한다. 실행 중인 NullIME을 끝내고 `~/Library/Input Methods/NullIME.app`으로 복사한다. 입력 소스를 처음 켜려면 로그아웃했다가 다시 들어와야 할 수 있다. 시스템 설정 > 키보드 > 입력 소스 > 편집 > + 에서 한국어(또는 목록의 NullIME)를 골라 추가한다. 입력 소스 언어 태그는 `ko`다. 문자 집합은 Latn, Hang, Hira, Kana, Hani다.
+
+엔진만 다시 빌드하려면 다음을 실행한다. 앱을 다시 빌드하거나 입력기 프로세스를 종료하지 않는다. Application Support의 엔진을 원자적으로 교체한다. 다음 유휴 키에서 새 엔진을 읽는다.
+
+```sh
+scripts/build-macos.sh --engine
+```
 
 ## 웹 데모
 

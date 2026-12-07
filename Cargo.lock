@@ -383,10 +383,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nullime-engine-host"
+version = "0.1.0"
+dependencies = [
+ "nullime-types",
+ "serde_json",
+]
+
+[[package]]
 name = "nullime-ffi"
 version = "0.1.0"
 dependencies = [
- "nullime-engine",
+ "nullime-engine-host",
+ "nullime-types",
+ "serde_json",
  "uniffi",
 ]
 
@@ -419,6 +429,7 @@ dependencies = [
 name = "nullime-windows"
 version = "0.1.0"
 dependencies = [
+ "nullime-engine-host",
  "nullime-replay",
  "nullime-types",
  "nullime-windows-engine",

@@ -11,5 +11,7 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
-nullime-engine = { path = "../nullime-engine" }
+nullime-engine-host = { path = "../nullime-engine-host" }
+nullime-types = { path = "../nullime-types", features = ["serde"] }
+serde_json = "1"
 uniffi = { version = "0.33", features = ["cli"] }
