@@ -359,7 +359,11 @@ impl Lattice {
                         // `이건`, `rid` showed over 걍 only by the English words
                         // starting with it (ride, ridge), which Space then committed.
                         // An unlisted word keeps its refund (`이건 slop`, not 니op).
-                        let unfinished = if prev.lang.is_none() && switch > 0.0 { scorer.unlisted_refund(span, cand).min(unfinished) } else { unfinished };
+                        // So must a span that leaves the language of the span
+                        // before it inside one word: after `너무`, `소|in` beat
+                        // `thin` only by the words starting with `in`.
+                        let leaves = prev.lang.is_none() || (mid && !ident && prev.lang != Some(cand.lang));
+                        let unfinished = if leaves && switch > 0.0 { scorer.unlisted_refund(span, cand).min(unfinished) } else { unfinished };
                         // The window showed a listed word as English only through
                         // its may-go-on bonus (`env` over 둪 by it): a 조사 after it
                         // (a switch below 0) ends the word as shown, so it builds on
