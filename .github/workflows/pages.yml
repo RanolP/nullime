@@ -28,16 +28,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Read pinned Mozc commit
+      - name: Read pinned Mozc and libhangul commits
         id: mozc
         run: |
           commit="$(grep -oE 'MOZC_COMMIT: &str = "[0-9a-f]{40}"' tools/nullime-dict/src/main.rs | grep -oE '[0-9a-f]{40}')"
+          hanja="$(grep -oE 'LIBHANGUL_COMMIT: &str = "[0-9a-f]{40}"' tools/nullime-dict/src/main.rs | grep -oE '[0-9a-f]{40}')"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "hanja=$hanja" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v6
         with:
           path: target/mozc
-          key: mozc-${{ steps.mozc.outputs.commit }}
+          key: mozc-${{ steps.mozc.outputs.commit }}-hanja-${{ steps.mozc.outputs.hanja }}
 
       # nullime-windows is a Windows-only TSF DLL.
       - run: cargo test --workspace --exclude nullime-windows
