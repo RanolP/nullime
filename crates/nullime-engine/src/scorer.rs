@@ -681,7 +681,10 @@ fn dict_bonus(text: &str) -> f32 {
             // English is scored by `korean_after_word`.
             // A content noun ('w') is free-standing, so it earns the bonus
             // at the start of a run too.
-            if lm::ko_dict(&word.iter().collect::<String>()).is_some_and(|c| c == 'w' || (seen && c != 'p')) {
+            // So is a 하다 form of 2+ syllables: `해도` stands alone, and
+            // without the bonus `goeh` read as go|도.
+            let hada = len >= 2 && "하해했할한함합".contains(word[0]);
+            if lm::ko_dict(&word.iter().collect::<String>()).is_some_and(|c| c == 'w' || (seen && c != 'p') || (hada && c == 'e')) {
                 best[i + len] = best[i + len].max(best[i] + if len == 1 { KO_DICT_BONUS_ONE } else { KO_DICT_BONUS });
             }
         }

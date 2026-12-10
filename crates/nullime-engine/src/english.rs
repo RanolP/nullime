@@ -30,7 +30,7 @@ pub const SAMPLE_WORDS: &[&str] = &[
     "test", "text", "than", "thank", "thanks", "that", "the", "their", "them", "then", "there",
     "these", "they", "thing", "think", "this", "time", "to", "two", "type", "up", "us", "use",
     "very", "want", "was", "way", "we", "well", "were", "what", "when", "where", "which", "who",
-    "why", "will", "with", "word", "work", "world", "would", "write", "year", "yes", "you", "your",
+    "why", "will", "with", "word", "work", "world", "would", "wow", "write", "year", "yes", "you", "your",
     "mm", "cm", "km", "kg", "mg", "ml", "px", "pt", "em", "ms", "kb", "mb", "gb",
 ];
 
@@ -50,7 +50,7 @@ pub const DEV_WORDS: &[&str] = &[
     "api", "cpu", "gpu", "gpt", "llm", "xml", "json", "yaml", "toml", "html", "css", "sql", "http", "https",
     "url", "uri", "ssh", "ssl", "tls", "tcp", "udp", "dns", "ide", "sdk", "cli", "gui", "ui", "ux", "ai",
     "ml", "os", "ram", "ssd", "usb", "pdf", "csv", "svg", "png", "jpg", "gif", "regex", "oauth", "jwt",
-    "rest", "grpc", "wasm", "npm", "pr", "ci", "cd", "node", "deno", "tmux", "rustfmt", "monorepo", "mcp", "docs", "db", "txt", "sse", "tsdown",
+    "rest", "grpc", "wasm", "npm", "pr", "ci", "cd", "node", "deno", "tmux", "rustfmt", "monorepo", "mcp", "docs", "db", "txt", "sse", "tsdown", "goroutine", "goroutines",
 ];
 
 /// Shell commands and their usual arguments (lowercase). The letter trigram

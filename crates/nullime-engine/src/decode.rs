@@ -70,6 +70,9 @@ struct Node {
     lang: Option<Lang>,
     /// `lang` of the node at `start` this path came from.
     prev: Option<Lang>,
+    /// `best` was lifted over every other reading for a registered word,
+    /// which already covers any switch into it.
+    forced: bool,
 }
 
 /// Incremental DP over a growing stroke sequence. The best path to position
@@ -266,7 +269,7 @@ fn in_identifier(strokes: &[Stroke], at: usize) -> bool {
 
 impl Lattice {
     pub fn new(context: Context) -> Self {
-        let empty = || Node { best: 0.0, start: 0, candidates: Vec::new(), lang: None, prev: None };
+        let empty = || Node { best: 0.0, start: 0, candidates: Vec::new(), lang: None, prev: None, forced: false };
         Lattice { context, nodes: vec![vec![empty()]], open: vec![vec![empty()]] }
     }
 
@@ -337,6 +340,16 @@ impl Lattice {
                             Some(_) => 0.0,
                             None => self.context.switch(scorer, span, cand),
                         };
+                        // A Korean word glued after an English word's 조사 is still
+                        // glued to that word, so it pays what it would right after
+                        // it: else `db|의|미하게` beat 유의미하게 on db's forced lead.
+                        // An ending goes on (`slop|해|짐`), so only a 조사 ends it.
+                        let after_particle = prev.candidates.first().is_some_and(|c| crate::lm::ko_particle(&c.text).is_some());
+                        let switch = if mid && !ident && after_particle && prev.lang == Some(Lang::Ko) && prev.prev == Some(Lang::En) && cand.lang == Lang::Ko && mid_word(strokes, prev.start) {
+                            switch.max(scorer.mid_word_switch_penalty(Lang::En, span, cand))
+                        } else {
+                            switch
+                        };
                         // A context bonus for the first span (a shell command after
                         // English, `file du`) reads it as a space-delimited token, and
                         // Space commits the composition. A second span means the token
@@ -345,7 +358,9 @@ impl Lattice {
                         // context's language and takes a particle back into it
                         // (`언어 go|는`) is a word embedded in that language's
                         // sentence, so its switch out is refunded too.
-                        let refund = if prev.start == 0 && prev.lang.is_some() {
+                        // A forced registered word (`이게 db|의`) never paid that switch:
+                        // its lift over 유 already skipped it, so no refund.
+                        let refund = if prev.start == 0 && prev.lang.is_some() && !prev.forced {
                             prev.candidates.first().map_or(0.0, |c| {
                                 let first = self.context.switch(scorer, &strokes[..start], c);
                                 if first > 0.0 && switch < 0.0 && self.context.lang == Some(cand.lang) { -first } else { (-first).max(0.0) }
@@ -398,6 +413,7 @@ impl Lattice {
                             candidates: ordered.clone(),
                             lang: Some(cand.lang),
                             prev: prev.lang,
+                            forced: false,
                         };
                         keep_best(&mut open, node(total + unfinished));
                         keep_best(&mut best, node(total));
@@ -412,7 +428,7 @@ impl Lattice {
                     let jamo = self.jamo_only(nodes, prior, run0, end);
                     if registered || jamo.is_some_and(|latin| whole_word || latin) {
                         let top = nodes.iter().map(|n| n.best).fold(f32::MIN, f32::max);
-                        let node = Node { best: top.max(own) + 1.0, start: run0, candidates: ordered.clone(), lang: Some(Lang::En), prev };
+                        let node = Node { best: top.max(own) + 1.0, start: run0, candidates: ordered.clone(), lang: Some(Lang::En), prev, forced: registered };
                         nodes.retain(|n| n.lang != Some(Lang::En));
                         nodes.push(node);
                     }
@@ -438,6 +454,7 @@ impl Lattice {
                             candidates: cands.iter().map(|(c, _, _)| c.clone()).collect(),
                             lang: Some(cand.lang),
                             prev: prev.lang,
+                            forced: false,
                         };
                         best = vec![node()];
                         open = vec![node()];

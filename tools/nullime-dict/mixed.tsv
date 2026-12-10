@@ -26,6 +26,7 @@ npm	npm
 cargo	cargo
 json	json
 deadline	deadline
+wow	wow
 ## ja
 konnichiha	こんにちは
 arigatou	ありがとう
@@ -290,6 +291,7 @@ uuiddl	uuid이
 tlrksdms kst	시간은 kst
 dlrjs kst	이건 kst
 kstfh	kst로
+kstdu	kst여
 dlrjs TTS	이건 TTS
 dlrjs QA	이건 QA
 dlrjs SNS	이건 SNS
@@ -466,6 +468,18 @@ rkcirk	가챠가
 gosms	go는
 djsdj gosms	언어 go는
 dlrjs gosms	이건 go는
+goeh	해도
+dlwp goeh	이제 해도
+goeh rhoscksgdk	해도 괜찮아
+dlrp dbdmlalgkrp	이게 유의미하게
+dbdml	유의
+dlrp dbdml	이게 유의
+dbdptj	db에서
+enemsrk	두든가
+enemsrk akfemsrk	두든가 말든가
+rustemsrk	rust든가
+dlrjs goroutinesms	이건 goroutine는
+dlrjs goroutines	이건 goroutines
 djsdj rmsms	언어 그는
 dlrjs gotj	이건 해서
 dlrjs rustfmf	이건 rust를

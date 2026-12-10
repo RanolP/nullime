@@ -76,6 +76,9 @@ fn one_particle(s: &str, after_vowel: bool) -> Option<f32> {
     // ko_particle.txt lists the copula 이다 but none of its conjugations, so
     // `given|였다` paid a content word's switch. They bind as 이다 does.
     let copula = copula_forms().contains(s) || after_vowel && vowel_copula_forms().contains(s);
+    // Casual writing spells the polite 요 as 여 (`kst여`); the table prices 여
+    // as the rare vocative (그대여), and `kstdu` stayed English.
+    let s = if s == "여" { "요" } else { s };
     listed(s).or_else(|| copula.then(|| listed("이다")).flatten())
 }
 
