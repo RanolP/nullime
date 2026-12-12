@@ -14,7 +14,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
     ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl, ITfInputScope, ITfInsertAtSelection, ITfRange, InputScope,
-    INSERT_TEXT_AT_SELECTION_FLAGS, GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_PASSWORD, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_DEFAULT_SELECTION,
+    INSERT_TEXT_AT_SELECTION_FLAGS, GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PASSWORD, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_DEFAULT_SELECTION,
     TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_E_LOCKED, TF_E_SYNCHRONOUS, TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 
@@ -106,7 +106,7 @@ const CONTEXT_LEN: i32 = 32;
 pub struct Before {
     /// Up to `CONTEXT_LEN` UTF-16 units before the selection.
     pub text: String,
-    /// The field's input scope says password (`IS_PASSWORD`).
+    /// The field's input scope says password or PIN (`SECRET_SCOPES`).
     pub password: bool,
 }
 
@@ -148,9 +148,14 @@ pub fn read_before(client_id: u32, context: &ITfContext) -> Option<Before> {
     out.take()
 }
 
+/// Input scopes whose keys go to the app as typed.
+const SECRET_SCOPES: [InputScope; 5] = [IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET];
+
 fn is_password(ec: u32, context: &ITfContext, range: &ITfRange) -> windows::core::Result<bool> {
     unsafe {
-        let value = context.GetProperty(&GUID_PROP_INPUTSCOPE)?.GetValue(ec, range)?;
+        // The app owns the input scope, so it is an app property: GetProperty
+        // (text-service properties) failed with E_FAIL in every traced app.
+        let value = context.GetAppProperty(&GUID_PROP_INPUTSCOPE)?.GetValue(ec, range)?;
         // VT_EMPTY: the app sets no input scope.
         let Ok(unknown) = IUnknown::try_from(&value) else { return Ok(false) };
         let scope: ITfInputScope = unknown.cast()?;
@@ -160,7 +165,7 @@ fn is_password(ec: u32, context: &ITfContext, range: &ITfRange) -> windows::core
         if scopes.is_null() {
             return Ok(false);
         }
-        let password = std::slice::from_raw_parts(scopes, count as usize).contains(&IS_PASSWORD);
+        let password = std::slice::from_raw_parts(scopes, count as usize).iter().any(|s| SECRET_SCOPES.contains(s));
         CoTaskMemFree(Some(scopes as *const _));
         Ok(password)
     }

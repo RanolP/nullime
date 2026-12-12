@@ -53,7 +53,16 @@ fn compartments(tm: Option<&ITfThreadMgr>, ctx: Option<&ITfContext>) -> Value {
     })
 }
 
-fn class_name(hwnd: windows::Win32::Foundation::HWND) -> String {
+/// The context says no text input: KEYBOARD_DISABLED or EMPTYCONTEXT is nonzero.
+fn ime_off(ctx: &ITfContext) -> bool {
+    use windows::Win32::UI::TextServices::{ITfCompartmentMgr, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED};
+    let Ok(mgr) = ctx.cast::<ITfCompartmentMgr>() else { return false };
+    [GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_EMPTYCONTEXT]
+        .iter()
+        .any(|g| unsafe { mgr.GetCompartment(g).and_then(|c| c.GetValue()) }.ok().and_then(|v| i32::try_from(&v).ok()).is_some_and(|v| v != 0))
+}
+
+fn class_name(hwnd:windows::Win32::Foundation::HWND) -> String {
     let mut buf = [0u16; 256];
     let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
     String::from_utf16_lossy(&buf[..n])
@@ -188,10 +197,14 @@ impl TextService {
     /// Space/Enter/Other/Hanja while composing say yes so OnKeyDown gets to commit
     /// first; OnKeyDown then reports the engine's real `handled`, which hands
     /// those keys on to the app (D5).
-    fn decide(&self, ev: Option<&KeyEvent>) -> (bool, &'static str) {
+    fn decide(&self, ev: Option<&KeyEvent>, context: Option<&ITfContext>) -> (bool, &'static str) {
         let Some(ev) = ev else { return (false, "bare_modifier_or_unmapped") };
         if self.composing.get() {
             (true, "composing")
+        } else if context.is_some_and(ime_off) {
+            // Browsers mark non-editable focus (Gmail's j/k shortcuts) and
+            // password fields this way; the app must see the plain key.
+            (false, "idle_ime_off")
         } else if ev.key == Key::Hanja {
             // Nothing to convert; the app may bind the key itself (D27).
             (false, "idle_hanja")
@@ -244,23 +257,26 @@ impl TextService_Impl {
         self.fed.set(Some(fed));
     }
 
-    /// Before a composition starts: `true` when the field is a password
-    /// (the key goes to the app as typed). Otherwise hands the text before
-    /// the caret to the engine, unless the app reports none or reports text
-    /// older than the key the engine already saw.
-    fn prepare_composition(&self, context: &ITfContext) -> bool {
+    /// Before a composition starts: `Some(why)` when the key goes to the app
+    /// as typed. Otherwise hands the text before the caret to the engine,
+    /// unless the app reports none or reports text older than the key the
+    /// engine already saw.
+    fn prepare_composition(&self, context: &ITfContext) -> Option<&'static str> {
         let client_id = self.session.borrow().client_id;
         let fed = self.fed.take();
-        let Some(before) = composition::read_before(client_id, context) else { return false };
+        // A document that refuses the read lock refused the composition's
+        // write lock too in every trace, and the key was lost (Firefox and
+        // Electron with focus outside a text field).
+        let Some(before) = composition::read_before(client_id, context) else { return Some("unreadable") };
         if before.password {
-            return true;
+            return Some("password");
         }
         let stale = fed.is_some_and(|c| !(before.text.ends_with(c) || (c == '\n' && before.text.ends_with('\r'))));
         // Empty: the app may expose no text at all; keep the engine's own context.
         if !before.text.is_empty() && !stale {
             trace::engine_set_context(self.engine_id(), &mut self.engine.borrow_mut(), &before.text);
         }
-        false
+        None
     }
 
     /// Commits whatever is composing (focus change, deactivation).
@@ -398,7 +414,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 
     fn OnTestKeyDown(&self, context: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<BOOL> {
         let ev = current_key(wparam, lparam);
-        let (eat, why) = self.decide(ev.as_ref());
+        let (eat, why) = self.decide(ev.as_ref(), context.as_ref());
         self.key_event("test_key_down", &context, wparam, lparam, ev.as_ref(), (eat, why));
         if !eat {
             // TSF skips OnKeyDown for a key this declines.
@@ -413,7 +429,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 
     fn OnKeyDown(&self, context: Ref<ITfContext>, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<BOOL> {
         let ev = current_key(wparam, lparam);
-        let (eat, why) = self.decide(ev.as_ref());
+        let (eat, why) = self.decide(ev.as_ref(), context.as_ref());
         self.key_event("key_down", &context, wparam, lparam, ev.as_ref(), (eat, why));
         let Some(ev) = ev.filter(|_| eat) else {
             self.feed_idle(ev.as_ref());
@@ -425,9 +441,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         };
         trace::emit("window", || window_info(Some(context)));
         let was_composing = self.composing.get();
-        // A password field gets the key as typed; returning false hands it on.
-        if !was_composing && self.prepare_composition(context) {
-            trace::emit("key_down_result", || json!({ "handled": false, "why": "password" }));
+        // Returning false hands the key on to the app as typed.
+        if let Some(why) = (!was_composing).then(|| self.prepare_composition(context)).flatten() {
+            trace::emit("key_down_result", || json!({ "handled": false, "why": why }));
             return Ok(false.into());
         }
         // Ctrl+Space etc. commit and reach the app as a shortcut (spec: 조합키).
