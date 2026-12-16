@@ -360,10 +360,13 @@ impl Lattice {
                         // sentence, so its switch out is refunded too.
                         // A forced registered word (`이게 db|의`) never paid that switch:
                         // its lift over 유 already skipped it, so no refund.
+                        // Nor does a first span no likelier than random keys: it is
+                        // no word to embed (`한 po|가` beat `한 pork` on the refund).
                         let refund = if prev.start == 0 && prev.lang.is_some() && !prev.forced {
                             prev.candidates.first().map_or(0.0, |c| {
                                 let first = self.context.switch(scorer, &strokes[..start], c);
-                                if first > 0.0 && switch < 0.0 && self.context.lang == Some(cand.lang) { -first } else { (-first).max(0.0) }
+                                let embedded = switch < 0.0 && self.context.lang == Some(cand.lang) && scorer.score(&strokes[..start], c, 0) > 0.0;
+                                if first > 0.0 && embedded { -first } else { (-first).max(0.0) }
                             })
                         } else {
                             0.0

@@ -392,6 +392,8 @@ datadudi	data여야
 infradutj	infra여서
 datafkdy	data라요
 serverdlek	server이다
+waitlistsp	waitlist네
+waitlistdlsp	waitlist이네
 ## shift-held-onto-vowel (Shift still held from a double consonant onto the next vowel key is a slow release, not an acronym, RJfk = 꺼라; a consonant after it stays deliberate, QA)
 RJfk	꺼라
 Rjfk	꺼라
@@ -489,6 +491,9 @@ dlrjs goroutines	이건 goroutines
 djsdj rmsms	언어 그는
 dlrjs gotj	이건 해서
 dlrjs rustfmf	이건 rust를
+gks pork	한 pork
+dkssud pork	안녕 pork
+dkssud lisp	안녕 lisp
 
 ## rare-en-word-vs-ko (a rare listed name is no evidence of English: shem is 노드 on dubeolsik)
 # shem sat in en_words.txt as a Biblical name and beat 노드 by 3.6
