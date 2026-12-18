@@ -160,6 +160,50 @@ pub fn to_katakana(hiragana: &str) -> String {
         .collect()
 }
 
+/// D30: Japanese written phonetically in Hangul (`이키마스`) as romaji
+/// (`ikimasu`). Plain onsets read voiced (가 = ga) and aspirated ones
+/// voiceless (카 = ka); a final ㄴ/ㅁ/ㅇ is ん and a final ㄱ/ㄷ/ㅂ/ㅅ/ㅆ
+/// is っ. None for anything else, including a syllable with no kana.
+pub fn hangul_to_romaji(s: &str) -> Option<String> {
+    const ONSET: [&str; 19] =
+        ["g", "k", "n", "d", "t", "r", "m", "b", "p", "s", "s", "", "z", "ch", "ch", "k", "t", "p", "h"];
+    const VOWEL: [Option<&str>; 21] = [
+        Some("a"), Some("e"), Some("ya"), None, Some("o"), Some("e"), Some("yo"), None, Some("o"), Some("wa"),
+        None, None, Some("yo"), Some("u"), Some("wo"), None, None, Some("yu"), Some("u"), Some("i"), Some("i"),
+    ];
+    let mut out = String::new();
+    for c in s.chars() {
+        let code = (c as u32).checked_sub(0xAC00).filter(|&code| code < 11172)?;
+        let (o, v, coda) = ((code / 588) as usize, (code % 588 / 28) as usize, code % 28);
+        let mut onset = ONSET[o];
+        let mut vowel = VOWEL[v]?;
+        // ㅡ after ㅆ/ㅉ/ㅊ is the u of つ (쓰, 츠 = tsu).
+        if v == 18 && matches!(o, 10 | 13 | 14) {
+            onset = "ts";
+        }
+        // ㅈ reads j before i and the y-vowels (지 = ji, 쥬 = ju), z elsewhere.
+        if o == 12 && matches!(vowel, "i" | "ya" | "yu" | "yo") {
+            onset = "j";
+        }
+        if matches!(onset, "j" | "ch") && vowel.starts_with('y') {
+            vowel = &vowel[1..];
+        }
+        // Only ㅇ takes ㅘ/ㅝ (와 = wa, 워 = wo); 과 has no kana.
+        if vowel.starts_with('w') && !onset.is_empty() {
+            return None;
+        }
+        out.push_str(onset);
+        out.push_str(vowel);
+        match coda {
+            0 => {}
+            4 | 16 | 21 => out.push_str("nn"),
+            1 | 7 | 17 | 19 | 20 => out.push_str("xtu"),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 pub struct JapaneseInterpreter<D> {
     pub dictionary: D,
 }
@@ -244,6 +288,21 @@ mod tests {
         assert_eq!(to_hiragana("n-")[0], "ん-");
         assert_eq!(to_hiragana("ka-n")[0], "かーん");
         assert!(to_hiragana("-ka").iter().all(|r| r.starts_with('-')));
+    }
+
+    // Catches D30 transliteration breaking: aspirated onsets, a final ㅅ as
+    // っ, ㅡ as the u of す/つ, and a non-kana syllable rejecting the word.
+    #[test]
+    fn hangul_reads_as_kana() {
+        let kana = |s: &str| to_hiragana(&hangul_to_romaji(s).unwrap()).remove(0);
+        assert_eq!(kana("이키마스"), "いきます");
+        assert_eq!(kana("니"), "に");
+        assert_eq!(kana("킷테"), "きって");
+        assert_eq!(kana("츠쿠에"), "つくえ");
+        assert_eq!(kana("곤니치와"), "ごんにちわ");
+        assert_eq!(kana("쥬스"), "じゅす");
+        assert_eq!(hangul_to_romaji("과"), None);
+        assert_eq!(hangul_to_romaji("ka"), None);
     }
 
     // Catches D13 regressions: digits/punctuation pass through romaji literally.

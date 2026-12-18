@@ -11,14 +11,14 @@ use std::sync::Arc;
 use crate::kanji::{Connection, Dictionary, Entry, Surface};
 
 pub const MAGIC: &[u8; 8] = b"NULLIMEJ";
-/// Version the writer emits. Version 1 (no `hanja` section) still loads; the
-/// Hanja key then finds nothing.
-pub const VERSION: u32 = 2;
-const V1_SECTIONS: usize = 8;
+/// Version the writer emits. Older versions still load: version 1 has no
+/// `hanja` section and version 2 no `hanja_ja`, so the Hanja key finds fewer
+/// candidates.
+pub const VERSION: u32 = 3;
 
 /// Section order in the header's section table.
-pub const SECTIONS: [&str; 9] =
-    ["license", "charmap", "trie", "groups", "entries", "pos", "surfaces", "connection", "hanja"];
+pub const SECTIONS: [&str; 10] =
+    ["license", "charmap", "trie", "groups", "entries", "pos", "surfaces", "connection", "hanja", "hanja_ja"];
 pub const LICENSE: usize = 0;
 /// Sorted u32 code points of up to 254 frequent reading characters. A trie
 /// key spells a listed character as its 1-based index (one byte instead of
@@ -33,12 +33,20 @@ pub const SURFACES: usize = 6;
 pub const CONNECTION: usize = 7;
 /// Hangul reading -> Hanja candidates (D27); layout in docs/architecture.md.
 pub const HANJA: usize = 8;
+/// Hangul reading -> Japanese kanji surfaces (D29), same layout as `HANJA`.
+pub const HANJA_JA: usize = 9;
 
 /// magic(8) + version(4) + unknown_id(2) + reserved(2) + n × (offset u32, len u32).
 pub const HEADER_LEN: usize = header_len(VERSION);
-/// Header size of `version`: version 1 has 8 sections, version 2 has 9.
+/// Header size of `version`: version 1 has 8 sections, version 2 has 9 and
+/// version 3 has 10.
 pub const fn header_len(version: u32) -> usize {
-    16 + if version == 1 { V1_SECTIONS } else { SECTIONS.len() } * 8
+    let sections = match version {
+        1 => 8,
+        2 => 9,
+        _ => SECTIONS.len(),
+    };
+    16 + sections * 8
 }
 pub const ENTRY_LEN: usize = 8;
 
@@ -64,7 +72,7 @@ impl fmt::Display for AssetError {
         match self {
             AssetError::TooShort => write!(f, "file shorter than the header"),
             AssetError::BadMagic => write!(f, "not a nullime-ja.dict file (bad magic)"),
-            AssetError::UnsupportedVersion(v) => write!(f, "unsupported asset version {v}, expected 1 or {VERSION}"),
+            AssetError::UnsupportedVersion(v) => write!(f, "unsupported asset version {v}, expected 1 to {VERSION}"),
             AssetError::SectionOutOfBounds(s) => write!(f, "section `{s}` lies outside the file"),
             AssetError::Trie(e) => write!(f, "reading index: {e}"),
             AssetError::Corrupt(what) => write!(f, "corrupt asset: {what}"),
@@ -132,7 +140,7 @@ struct ConnLayout {
 pub struct JaAsset {
     owner: Owner,
     unknown_id: u16,
-    sections: [Range<usize>; 9],
+    sections: [Range<usize>; 10],
     trie: yada::DoubleArray<Section>,
     groups: usize,
     entries: usize,
@@ -168,7 +176,7 @@ impl JaAsset {
             return Err(AssetError::BadMagic);
         }
         let version = u32_at(b, 8).unwrap_or(0);
-        if version != 1 && version != VERSION {
+        if !(1..=VERSION).contains(&version) {
             return Err(AssetError::UnsupportedVersion(version));
         }
         let header = header_len(version);
@@ -176,7 +184,7 @@ impl JaAsset {
             return Err(AssetError::TooShort);
         }
         let unknown_id = u16_at(b, 12).unwrap_or(0);
-        let mut sections: [Range<usize>; 9] = Default::default();
+        let mut sections: [Range<usize>; 10] = Default::default();
         for (i, name) in SECTIONS.iter().enumerate().take((header - 16) / 8) {
             let off = u32_at(b, 16 + i * 8).unwrap_or(0) as usize;
             let len = u32_at(b, 20 + i * 8).unwrap_or(0) as usize;
@@ -242,7 +250,17 @@ impl JaAsset {
     /// first); empty when the reading is unlisted or the asset has no
     /// `hanja` section (version 1).
     pub fn hanja(&self, reading: &str) -> Vec<&str> {
-        let s = self.section(HANJA);
+        self.reading_list(HANJA, reading)
+    }
+
+    /// Japanese kanji surfaces for a Hangul `reading` (D29), most common in
+    /// Mozc first; empty when unlisted or the asset predates version 3.
+    pub fn hanja_ja(&self, reading: &str) -> Vec<&str> {
+        self.reading_list(HANJA_JA, reading)
+    }
+
+    fn reading_list(&self, section: usize, reading: &str) -> Vec<&str> {
+        let s = self.section(section);
         let Some(count) = u32_at(s, 0).map(|n| n as usize) else { return Vec::new() };
         // Record `i` starts at its offset into the blob after the index:
         // reading, candidate count (u8), candidates; strings are u8-length-prefixed.

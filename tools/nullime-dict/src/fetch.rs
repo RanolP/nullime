@@ -46,8 +46,40 @@ pub fn run(out: &Path) -> Result<(), String> {
         }
     }
     fetch_hanja(out)?;
-    eprintln!("fetched {} files into {}", FILES.len() + ROOT_FILES.len() + 1, out.display());
+    fetch_variants(out)?;
+    eprintln!("fetched {} files into {}", FILES.len() + ROOT_FILES.len() + 2, out.display());
     Ok(())
+}
+
+/// Mozc's kanji variant table; its 旧字体 section maps the traditional forms
+/// in `hanja.txt` to Japanese shinjitai (D29).
+pub const VARIANT_FILE: &str = "variant_rule.txt";
+const VARIANT_SHA256: &str = "d8b0f3194eebde623709e76f642c7479f7a5b0611cfeea2fd99a6eef15eeed27";
+
+/// Errors unless `bytes` is the pinned Mozc `variant_rule.txt`.
+pub fn check_variant_hash(bytes: &[u8]) -> Result<(), String> {
+    let got = sha256_hex(bytes);
+    if got == VARIANT_SHA256 {
+        Ok(())
+    } else {
+        Err(format!("{VARIANT_FILE} sha256 {got} != pinned {VARIANT_SHA256}"))
+    }
+}
+
+fn fetch_variants(out: &Path) -> Result<(), String> {
+    let url = format!("https://raw.githubusercontent.com/google/mozc/{MOZC_COMMIT}/src/data/single_kanji/{VARIANT_FILE}");
+    let dest = out.join(VARIANT_FILE);
+    eprintln!("fetch {url}");
+    let status = Command::new("curl")
+        .args(["-sSfL", "--retry", "2", "-o"])
+        .arg(&dest)
+        .arg(&url)
+        .status()
+        .map_err(|e| format!("running curl: {e}"))?;
+    if !status.success() {
+        return Err(format!("curl failed ({status}) for {url}"));
+    }
+    check_variant_hash(&std::fs::read(&dest).map_err(|e| format!("{}: {e}", dest.display()))?)
 }
 
 pub const HANJA_FILE: &str = "hanja.txt";

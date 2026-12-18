@@ -5,7 +5,8 @@ use crate::english::EnglishInterpreter;
 use crate::hangul::HangulInterpreter;
 use crate::ja_asset::JaAsset;
 use crate::kanji::{Connection, Dictionary, SampleDictionary};
-use crate::romaji::JapaneseInterpreter;
+use crate::ja_convert::convert;
+use crate::romaji::{hangul_to_romaji, to_hiragana, to_katakana, JapaneseInterpreter};
 use crate::scorer::{BaselineScorer, Scorer, Term};
 use crate::{Interpreter, Key, KeyEvent, Lang, Preedit, Response, Segment, Stroke};
 
@@ -251,10 +252,22 @@ impl Engine {
     /// without a reading. English always exists: the keys as typed. The segment
     /// is pinned like an Up/Down pick, so the choice holds while the user keeps
     /// typing (new keys make a new segment); an edit inside its keys unpins it
-    /// and the decoder chooses again.
+    /// and the decoder chooses again. A segment with no Japanese reading of
+    /// its keys gets one from the sound of its Hangul (D30), so 이키마스
+    /// reaches 行きます.
     fn switch_language(&mut self) {
         let focused = self.focused();
         let typed = keys(&self.strokes[self.segs[focused].start..self.segs[focused].end]);
+        let seg = &self.segs[focused];
+        let mut phonetic = match &self.hanja {
+            Some(asset) if !seg.candidates.iter().any(|c| c.lang == Lang::Ja) => {
+                let shown = &seg.candidates[seg.selected];
+                let ko = Some(shown).filter(|c| c.lang == Lang::Ko);
+                let ko = ko.or_else(|| seg.candidates.iter().find(|c| c.lang == Lang::Ko));
+                ko.map(|c| phonetic_ja(asset, &c.text)).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         let seg = &mut self.segs[focused];
         let mut lang = seg.candidates[seg.selected].lang;
         for _ in 0..3 {
@@ -269,6 +282,11 @@ impl Engine {
                     seg.candidates.push(crate::Candidate { text: typed.clone(), lang, cost: None });
                     Some(seg.candidates.len() - 1)
                 }
+                (None, Lang::Ja) if !phonetic.is_empty() => {
+                    let first = seg.candidates.len();
+                    seg.candidates.append(&mut phonetic);
+                    Some(first)
+                }
                 (found, _) => found,
             };
             if let Some(i) = found {
@@ -282,7 +300,8 @@ impl Engine {
     /// D27: offers Hanja for the focused segment shown as Korean. For each
     /// prefix of its Hangul, longest first, every Hanja of that reading
     /// followed by the unchanged rest; the Hangul stays first in the list and
-    /// the first Hanja is shown. The segment is pinned like an Up/Down pick.
+    /// the first Hanja is shown, and the Japanese kanji of those readings
+    /// follow (D29). The segment is pinned like an Up/Down pick.
     /// Pressed again on its own candidates it steps to the next one. With no
     /// asset, no entry or a segment not shown as Korean nothing changes.
     fn convert_hanja(&mut self) {
@@ -305,6 +324,22 @@ impl Engine {
             let (head, rest) = hangul.split_at(cut);
             for hanja in asset.hanja(head) {
                 list.push(crate::Candidate { text: format!("{hanja}{rest}"), lang: Lang::Ko, cost: None });
+            }
+        }
+        // D29: the Japanese kanji of the same readings follow every Korean
+        // Hanja, so 학교 reaches 学校 after 學校. D30: a rest that reads as
+        // kana comes as kana first, so 학교니 also reaches 学校に.
+        for n in (1..=chars.len()).rev() {
+            let cut = chars.get(n).map_or(hangul.len(), |&(i, _)| i);
+            let (head, rest) = hangul.split_at(cut);
+            let kana = Some(rest).filter(|r| !r.is_empty()).and_then(hangul_kana);
+            for kanji in asset.hanja_ja(head) {
+                for rest in kana.as_deref().into_iter().chain([rest]) {
+                    let text = format!("{kanji}{rest}");
+                    if !list.iter().any(|c| c.text == text) {
+                        list.push(crate::Candidate { text, lang: Lang::Ja, cost: None });
+                    }
+                }
             }
         }
         if list.len() == 1 {
@@ -506,6 +541,40 @@ impl Engine {
 
 fn keys(strokes: &[Stroke]) -> String {
     strokes.iter().map(|s| if s.shift { s.ch.to_ascii_uppercase() } else { s.ch } as char).collect()
+}
+
+/// Hiragana for Hangul written as Japanese sound, 이키마스 → いきます; `None`
+/// when a syllable has no kana spelling.
+fn hangul_kana(hangul: &str) -> Option<String> {
+    let kana = to_hiragana(&hangul_to_romaji(hangul)?).into_iter().next()?;
+    Some(kana).filter(|k| !k.is_empty() && !k.is_ascii())
+}
+
+/// D30: Japanese readings of Hangul written as Japanese sound. A Korean
+/// Hanja word with a kana tail comes first (학교니 → 学校に), then the
+/// conversions of the whole sound (이키마스 → 行きます) and its plain kana.
+fn phonetic_ja(asset: &JaAsset, hangul: &str) -> Vec<crate::Candidate> {
+    let mut texts: Vec<String> = Vec::new();
+    let chars: Vec<(usize, char)> = hangul.char_indices().collect();
+    for n in (2..=chars.len()).rev() {
+        let (head, rest) = hangul.split_at(chars.get(n).map_or(hangul.len(), |&(i, _)| i));
+        let Some(tail) = (if rest.is_empty() { Some(String::new()) } else { hangul_kana(rest) }) else {
+            continue;
+        };
+        texts.extend(asset.hanja_ja(head).into_iter().map(|kanji| format!("{kanji}{tail}")));
+    }
+    if let Some(reading) = hangul_kana(hangul) {
+        texts.extend(convert(asset, &reading, 8).into_iter().map(|c| c.surface));
+        texts.push(reading.clone());
+        texts.push(to_katakana(&reading));
+    }
+    let mut list: Vec<crate::Candidate> = Vec::new();
+    for text in texts {
+        if !list.iter().any(|c| c.text == text) {
+            list.push(crate::Candidate { text, lang: Lang::Ja, cost: None });
+        }
+    }
+    list
 }
 
 /// Language of the last letter in `text`: Latin letters are English, Hangul
@@ -768,6 +837,41 @@ mod tests {
         assert_eq!(r.commit, shown_now.0);
         // Idle Tab belongs to the app.
         assert!(!press(&mut e, Key::Tab).handled);
+    }
+
+    /// The built asset at the repo root; `None` (test skipped) when it was
+    /// never built.
+    fn real_ja_engine() -> Option<Engine> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../nullime-ja.dict");
+        let bytes = std::fs::read(path).ok()?;
+        Some(Engine::with_ja_dictionary(JaAsset::from_bytes(&bytes).unwrap()))
+    }
+
+    // Catches Japanese typed by sound in Hangul (D30) staying Korean on Tab:
+    // 이키마스 has no Japanese reading of its keys, so Tab had nowhere to go.
+    #[test]
+    fn tab_reads_hangul_sound_as_japanese() {
+        let Some(mut e) = real_ja_engine() else { return };
+        type_str(&mut e, "dlzlaktm");
+        let r = press(&mut e, Key::Tab);
+        // Ranked like typing ikimasu: いきます first, 行きます one Down away.
+        assert_eq!(preedit_text(&r), "いきます", "{:?}", all_candidates(&r));
+        assert!(all_candidates(&r).contains(&"行きます".to_string()));
+
+        let Some(mut e) = real_ja_engine() else { return };
+        type_str(&mut e, "gkrrysl");
+        let r = press(&mut e, Key::Tab);
+        assert_eq!(preedit_text(&r), "学校に", "{:?}", all_candidates(&r));
+    }
+
+    // Catches the Hanja key offering only 学校니 for 학교니 (D29 kept the
+    // Hangul tail) once the tail reads as kana (D30).
+    #[test]
+    fn hanja_key_reads_hangul_tail_as_kana() {
+        let Some(mut e) = real_ja_engine() else { return };
+        type_str(&mut e, "gkrrysl");
+        let r = press(&mut e, Key::Hanja);
+        assert!(all_candidates(&r).contains(&"学校に".to_string()), "{:?}", all_candidates(&r));
     }
 
     fn strokes_of(e: &Engine) -> String {

@@ -3,7 +3,9 @@ NullIME
 The Japanese dictionary assets (nullime-ja.dict, nullime-ja.small.dict) are
 not in this repository. tools/nullime-dict builds them from the Mozc OSS
 dictionary (https://github.com/google/mozc, commit
-a4541df29db443b49f81cf54665873b68fde9efa, src/data/dictionary_oss). Anyone
+a4541df29db443b49f81cf54665873b68fde9efa, src/data/dictionary_oss). The
+hanja_ja section also uses src/data/single_kanji/variant_rule.txt from the
+same Mozc commit, under Mozc's BSD-3-Clause license below. Anyone
 redistributing a built asset redistributes that data under the notices
 below; each asset also carries the dictionary's README.txt notices in its
 license section.

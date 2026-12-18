@@ -82,9 +82,14 @@ pub fn run(mozc: &Path, out: &Path, trim: Trim) -> Result<(), String> {
         .map_err(|e| format!("{}: {e} (run `nullime-dict fetch` first)", mozc.join(crate::fetch::HANJA_FILE).display()))?;
     crate::fetch::check_hanja_hash(hanja_text.as_bytes())?;
     let hanja = parse_hanja(&hanja_text);
+    let variant_text = std::fs::read_to_string(mozc.join(crate::fetch::VARIANT_FILE))
+        .map_err(|e| format!("{}: {e} (run `nullime-dict fetch` first)", mozc.join(crate::fetch::VARIANT_FILE).display()))?;
+    crate::fetch::check_variant_hash(variant_text.as_bytes())?;
+    let hanja_ja = build_hanja_ja(&hanja, &parse_variants(&variant_text), &words);
     let license = format!(
         "nullime-ja.dict is built from the Mozc OSS dictionary (https://github.com/google/mozc, \
-         commit {MOZC_COMMIT}, src/data/dictionary_oss). Its notices follow verbatim.\n\n{}\n\n{}\n\n\
+         commit {MOZC_COMMIT}, src/data/dictionary_oss). The hanja_ja section also uses Mozc \
+         src/data/single_kanji/variant_rule.txt from the same commit and license. Its notices follow verbatim.\n\n{}\n\n{}\n\n\
          The hanja section is built from libhangul data/hanja/hanja.txt (https://github.com/libhangul/libhangul, \
          commit {LIBHANGUL_COMMIT}). Its header notice follows verbatim.\n\n{}",
         read("README.txt")?,
@@ -96,10 +101,10 @@ pub fn run(mozc: &Path, out: &Path, trim: Trim) -> Result<(), String> {
             .collect::<Vec<_>>()
             .join("\n")
     );
-    let (bytes, mut stats) = write_asset(&words, &hanja, unknown_id, n, &matrix, &license)?;
+    let (bytes, mut stats) = write_asset(&words, &hanja, &hanja_ja, unknown_id, n, &matrix, &license)?;
     stats.trimmed = trimmed;
     std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
-    verify(&bytes, &words, &hanja, n, &matrix)?;
+    verify(&bytes, &words, &hanja, &hanja_ja, n, &matrix)?;
     stats.report();
     eprintln!(
         "wrote {} ({} bytes, {:.1} MiB) in {:.1}s; verified every connection cost and every entry",
@@ -172,7 +177,7 @@ fn put_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-pub fn write_asset(words: &[Word], hanja: &Hanja, unknown_id: u16, n: usize, matrix: &[i32], license: &str) -> Result<(Vec<u8>, Stats), String> {
+pub fn write_asset(words: &[Word], hanja: &Hanja, hanja_ja: &Hanja, unknown_id: u16, n: usize, matrix: &[i32], license: &str) -> Result<(Vec<u8>, Stats), String> {
     let mut stats = Stats { words: words.len(), ..Stats::default() };
     if n > u16::MAX as usize + 1 || words.iter().any(|w| w.lid as usize >= n || w.rid as usize >= n) {
         return Err("POS id outside the connection matrix".into());
@@ -284,8 +289,19 @@ pub fn write_asset(words: &[Word], hanja: &Hanja, unknown_id: u16, n: usize, mat
     let connection = write_connection(n, matrix, &mut stats);
 
     let hanja_section = write_hanja(hanja)?;
-    let sections: [&[u8]; 9] =
-        [license.as_bytes(), &charmap, &trie, &groups, &entries, &pos_table, &blob, &connection, &hanja_section];
+    let hanja_ja_section = write_hanja(hanja_ja)?;
+    let sections: [&[u8]; 10] = [
+        license.as_bytes(),
+        &charmap,
+        &trie,
+        &groups,
+        &entries,
+        &pos_table,
+        &blob,
+        &connection,
+        &hanja_section,
+        &hanja_ja_section,
+    ];
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
     put_u32(&mut out, VERSION);
@@ -325,6 +341,67 @@ pub fn parse_hanja(text: &str) -> Hanja {
         let list = out.entry(reading.to_string()).or_default();
         if list.len() < u8::MAX as usize && !list.iter().any(|h| h == hanja) {
             list.push(hanja.to_string());
+        }
+    }
+    out
+}
+
+/// Mozc `variant_rule.txt`: tab-separated `old\tnew` rows under a bare
+/// section-name line, `#` comments, a blank line ends a section. Only the
+/// `旧字体` sections (traditional → shinjitai) are read.
+pub fn parse_variants(text: &str) -> HashMap<char, char> {
+    let mut out = HashMap::new();
+    let mut section: Option<&str> = None;
+    for line in text.lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        if line.trim().is_empty() {
+            section = None;
+            continue;
+        }
+        let Some(name) = section else {
+            section = Some(line.trim());
+            continue;
+        };
+        if name != "旧字体" {
+            continue;
+        }
+        let mut f = line.split('\t');
+        let (Some(old), Some(new)) = (f.next(), f.next()) else { continue };
+        let (mut o, mut n) = (old.chars(), new.chars());
+        if let (Some(o1), None, Some(n1), None) = (o.next(), o.next(), n.next(), n.next()) {
+            out.entry(o1).or_insert(n1);
+        }
+    }
+    out
+}
+
+/// The madamada-style Korean reading → Japanese kanji table (D29): each
+/// hanja form mapped to shinjitai character by character, kept only when
+/// Mozc has that word, ordered by its Mozc cost, and minus any form already
+/// among the reading's Korean candidates.
+pub fn build_hanja_ja(hanja: &Hanja, variants: &HashMap<char, char>, words: &[Word]) -> Hanja {
+    let mut cost: HashMap<&str, i32> = HashMap::new();
+    for w in words {
+        let c = cost.entry(&w.surface).or_insert(i32::MAX);
+        *c = (*c).min(w.cost);
+    }
+    let mut out = Hanja::new();
+    for (reading, list) in hanja {
+        let mut ja: Vec<(i32, String)> = Vec::new();
+        for h in list {
+            let form: String = h.chars().map(|c| *variants.get(&c).unwrap_or(&c)).collect();
+            let Some(&c) = cost.get(form.as_str()) else { continue };
+            if list.contains(&form) || ja.iter().any(|(_, f)| *f == form) {
+                continue;
+            }
+            ja.push((c, form));
+        }
+        ja.sort();
+        ja.truncate(u8::MAX as usize);
+        if !ja.is_empty() {
+            out.insert(reading.clone(), ja.into_iter().map(|(_, f)| f).collect());
         }
     }
     out
@@ -398,7 +475,7 @@ fn write_connection(n: usize, matrix: &[i32], stats: &mut Stats) -> Vec<u8> {
 
 /// Reads the written bytes back through the engine's own reader: every
 /// connection cost, and every word reachable under its reading.
-fn verify(bytes: &[u8], words: &[Word], hanja: &Hanja, n: usize, matrix: &[i32]) -> Result<(), String> {
+fn verify(bytes: &[u8], words: &[Word], hanja: &Hanja, hanja_ja: &Hanja, n: usize, matrix: &[i32]) -> Result<(), String> {
     let asset = JaAsset::from_bytes(bytes).map_err(|e| format!("verify: {e}"))?;
     for r in 0..n {
         for l in 0..n {
@@ -413,6 +490,12 @@ fn verify(bytes: &[u8], words: &[Word], hanja: &Hanja, n: usize, matrix: &[i32])
         let got = asset.hanja(reading);
         if got.len() != list.len() || got.iter().zip(list).any(|(a, b)| *a != b.as_str()) {
             return Err(format!("verify: hanja {reading} = {got:?}, expected {list:?}"));
+        }
+    }
+    for (reading, list) in hanja_ja {
+        let got = asset.hanja_ja(reading);
+        if got.len() != list.len() || got.iter().zip(list).any(|(a, b)| *a != b.as_str()) {
+            return Err(format!("verify: hanja_ja {reading} = {got:?}, expected {list:?}"));
         }
     }
     let mut by_reading: HashMap<&str, Vec<&Word>> = HashMap::new();
@@ -454,8 +537,8 @@ mod tests {
         let mut words = Vec::new();
         parse_words(dict, "test", &mut words).unwrap();
         let (n, matrix) = parse_connection("3\n0\n100\n900\n100\n800\n50\n100\n60\n700\n").unwrap();
-        let (bytes, _) = write_asset(&words, &Hanja::new(), 1, n, &matrix, "LICENSE TEXT").unwrap();
-        verify(&bytes, &words, &Hanja::new(), n, &matrix).unwrap();
+        let (bytes, _) = write_asset(&words, &Hanja::new(), &Hanja::new(), 1, n, &matrix, "LICENSE TEXT").unwrap();
+        verify(&bytes, &words, &Hanja::new(), &Hanja::new(), n, &matrix).unwrap();
         let asset = JaAsset::from_bytes(&bytes).unwrap();
         assert_eq!(asset.license(), "LICENSE TEXT");
         assert_eq!(convert(&asset, "わたしはてすと", 1)[0].surface, "私はテスト");
@@ -468,7 +551,7 @@ mod tests {
         let mut words = Vec::new();
         parse_words("あ\t1\t1\t1000\t亜\n", "test", &mut words).unwrap();
         let (n, matrix) = parse_connection("2\n0\n0\n0\n0\n").unwrap();
-        let (mut bytes, _) = write_asset(&words, &Hanja::new(), 1, n, &matrix, "").unwrap();
+        let (mut bytes, _) = write_asset(&words, &Hanja::new(), &Hanja::new(), 1, n, &matrix, "").unwrap();
         let header = 16 + ja_asset::TRIE * 8;
         let root = u32::from_le_bytes(bytes[header..header + 4].try_into().unwrap()) as usize;
         bytes[root + 3] |= 0x80;
@@ -489,9 +572,9 @@ mod tests {
         let mut words = Vec::new();
         parse_words(&dict, "test", &mut words).unwrap();
         let (n, matrix) = parse_connection("2\n0\n0\n0\n0\n").unwrap();
-        let (bytes, stats) = write_asset(&words, &Hanja::new(), 1, n, &matrix, "").unwrap();
+        let (bytes, stats) = write_asset(&words, &Hanja::new(), &Hanja::new(), 1, n, &matrix, "").unwrap();
         assert_eq!(stats.escaped_chars, 46);
-        verify(&bytes, &words, &Hanja::new(), n, &matrix).unwrap();
+        verify(&bytes, &words, &Hanja::new(), &Hanja::new(), n, &matrix).unwrap();
         let asset = JaAsset::from_bytes(&bytes).unwrap();
         let rare = char::from_u32(0x4E00 + 299).unwrap().to_string();
         assert_eq!(convert(&asset, &rare, 1)[0].surface, "W299");
@@ -505,8 +588,8 @@ mod tests {
         let (n, matrix) = parse_connection("2\n0\n0\n0\n0\n").unwrap();
         let mut words = Vec::new();
         parse_words("あ\t1\t1\t1000\t亜\n", "test", &mut words).unwrap();
-        let (bytes, _) = write_asset(&words, &hanja, 1, n, &matrix, "").unwrap();
-        verify(&bytes, &words, &hanja, n, &matrix).unwrap();
+        let (bytes, _) = write_asset(&words, &hanja, &Hanja::new(), 1, n, &matrix, "").unwrap();
+        verify(&bytes, &words, &hanja, &Hanja::new(), n, &matrix).unwrap();
         let asset = JaAsset::from_bytes(&bytes).unwrap();
         assert_eq!(asset.hanja("학교"), vec!["學校", "學敎"]);
         assert!(asset.hanja("없음").is_empty());
@@ -522,7 +605,7 @@ mod tests {
         let (n, matrix) = parse_connection("2\n0\n0\n0\n0\n").unwrap();
         let mut words = Vec::new();
         parse_words("あ\t1\t1\t1000\t亜\n", "test", &mut words).unwrap();
-        let (bytes, _) = write_asset(&words, &hanja, 1, n, &matrix, "").unwrap();
+        let (bytes, _) = write_asset(&words, &hanja, &Hanja::new(), 1, n, &matrix, "").unwrap();
         let mut e = Engine::with_ja_dictionary(JaAsset::from_bytes(&bytes).unwrap());
         assert!(!e.key(KeyEvent::new(Key::Hanja)).handled);
         for b in b"gkrry" {
@@ -535,4 +618,51 @@ mod tests {
         assert_eq!(e.key(KeyEvent::new(Key::Space)).commit, "學校");
     }
 
+    // Catches variant_rule.txt sections other than 旧字体 leaking in, which
+    // would turn Korean forms into unrelated Japanese characters.
+    #[test]
+    fn variants_read_only_kyujitai_section() {
+        let v = parse_variants("# c\n旧字体\n學\t学\n\n其他\n亞\t亜\n");
+        assert_eq!(v.get(&'學'), Some(&'学'));
+        assert_eq!(v.len(), 1);
+    }
+
+    // Catches the D29 table offering a form Mozc does not know or repeating
+    // a Korean candidate: 學校 maps to 学校, 約束 is already Korean, and
+    // 國家 has no 国家 row here.
+    #[test]
+    fn hanja_ja_keeps_known_new_forms_only() {
+        let hanja = parse_hanja("학교:學校\n약속:約束\n국가:國家\n");
+        let variants = parse_variants("旧字体\n學\t学\n國\t国\n");
+        let mut words = Vec::new();
+        parse_words("がっこう\t1\t1\t1000\t学校\nやくそく\t1\t1\t1000\t約束\n", "test", &mut words).unwrap();
+        let ja = build_hanja_ja(&hanja, &variants, &words);
+        assert_eq!(ja.get("학교"), Some(&vec!["学校".to_string()]));
+        assert_eq!(ja.len(), 1);
+    }
+
+    // Catches the Hanja key not reaching the Japanese kanji (D29): 학교 lists
+    // 學校 then 学校, and 약속 offers 約束 once.
+    #[test]
+    fn hanja_key_offers_japanese_kanji_after_korean() {
+        use nullime_engine::{Engine, Key, KeyEvent};
+        let hanja = parse_hanja("학교:學校\n약속:約束\n");
+        let variants = parse_variants("旧字体\n學\t学\n");
+        let (n, matrix) = parse_connection("2\n0\n0\n0\n0\n").unwrap();
+        let mut words = Vec::new();
+        parse_words("がっこう\t1\t1\t1000\t学校\nやくそく\t1\t1\t1000\t約束\n", "test", &mut words).unwrap();
+        let ja = build_hanja_ja(&hanja, &variants, &words);
+        let (bytes, _) = write_asset(&words, &hanja, &ja, 1, n, &matrix, "").unwrap();
+        verify(&bytes, &words, &hanja, &ja, n, &matrix).unwrap();
+        let texts = |keys: &[u8]| {
+            let mut e = Engine::with_ja_dictionary(JaAsset::from_bytes(&bytes).unwrap());
+            for b in keys {
+                e.key(KeyEvent::new(Key::Char(*b)));
+            }
+            let seg = e.key(KeyEvent::new(Key::Hanja)).preedit.unwrap().segments.remove(0);
+            seg.candidates.into_iter().map(|c| c.text).collect::<Vec<_>>()
+        };
+        assert_eq!(texts(b"gkrry"), ["학교", "學校", "学校"]);
+        assert_eq!(texts(b"dirthr"), ["약속", "約束"]);
+    }
 }

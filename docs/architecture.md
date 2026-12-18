@@ -152,7 +152,7 @@ Romaji 구간은 먼저 히라가나 읽기(여럿일 수 있음)가 되고, 읽
 
 ## 일본어 사전 애셋
 
-D15대로 사전은 엔진 밖의 파일 `nullime-ja.dict`다. 저장소에 넣지 않고(`.gitignore`) `tools/nullime-dict`로 Mozc OSS 사전(커밋 `a4541df29db443b49f81cf54665873b68fde9efa`의 `src/data/dictionary_oss`)에서 빌드한다. 라이선스 고지는 저장소 루트 `NOTICE`에 있고, 애셋 자체도 `license` 구역에 Mozc 사전 `README.txt`의 고지를 그대로 싣는다.
+D15대로 사전은 엔진 밖의 파일 `nullime-ja.dict`다. 저장소에 넣지 않고(`.gitignore`) `tools/nullime-dict`로 Mozc OSS 사전(커밋 `a4541df29db443b49f81cf54665873b68fde9efa`의 `src/data/dictionary_oss`, 신자체 표 `src/data/single_kanji/variant_rule.txt`)와 libhangul `hanja.txt`에서 빌드한다. 라이선스 고지는 저장소 루트 `NOTICE`에 있고, 애셋 자체도 `license` 구역에 Mozc 사전 `README.txt`의 고지를 그대로 싣는다.
 
 ```sh
 cargo run --release -p nullime-dict -- fetch --out <dir>
@@ -180,9 +180,9 @@ cargo run --release -p nullime-dict -- bench --asset nullime-ja.dict
 - 상시 회귀 게이트: `tools/nullime-dict/en_regress.tsv`(`## en-common`, 개발자가 치는 흔한 영어 단어 401개가 영어로 남아야 함)와 `tools/nullime-dict/ko_regress.tsv`(`## ko-common`, 흔한 한국어 단어 307개의 두벌식 키가 한국어로 남아야 함)는 `mixed.tsv`와 같은 꼴이다. 커밋 전에 셋을 모두 돌린다: `for f in mixed en_regress ko_regress; do cargo run --release -q -p nullime-dict -- eval --asset nullime-ja.dict --mixed tools/nullime-dict/$f.tsv; done`. 알려진 틀림: ko_regress의 `cor`(→ 책이어야 하나 `cor`: 영어 `core`의 접두사 보너스 8.12가 한국어 `책` 1.11을 앞선다). 알 수 없는 영어 단어는 4글자 이하일 때만 `EN_UNKNOWN_WORD`(6)를 문다(`EN_UNKNOWN_MAX_LETTERS`): `cirk`·`coth`는 한국어 오타일 때가 많고, `spawn`·`claude`·`width`는 거의 영어다. 목록에 없어도 4글자가 목록 단어 2개 이상의 앞 4글자이면 줄임말로 보고 이 벌점을 물지 않는다(`BaselineScorer::en_clippings`). `auth`가 `며소`에 졌다: 영어 lm은 -11.6으로 `며소`의 -17.0보다 높았지만 벌점 6에 뒤집혔다. `auth`(author·authority), `repo`(report·repository), `util`이 영어가 되고, `cirk`·`coth`는 어느 목록 단어의 앞도 아니라 그대로 벌점을 문다. `mixed.tsv`의 `## clipping`이 잰다.
 - 사용자가 직접 빌드한 같은 형식의 파일도 그대로 꽂힌다 (D17). 로더는 Mozc 전용 가정을 하지 않는다.
 
-형식 (버전 2, 모든 정수는 little-endian. 읽기는 버전 1과 2 모두 받는다. 버전 1은 헤더 80바이트에 구역 8개로 `hanja`가 없다):
+형식 (버전 3, 모든 정수는 little-endian. 읽기는 버전 1~3을 모두 받는다. 버전 1은 헤더 80바이트에 구역 8개로 `hanja`가 없고, 버전 2는 88바이트에 구역 9개로 `hanja_ja`가 없다):
 
-- 헤더 88바이트: 매직 `NULLIMEJ`, 버전 u32, 미등록 품사 id u16, 예약 u16, 그 뒤 9개 구역의 (오프셋 u32, 길이 u32). 구역은 8바이트 정렬이다.
+- 헤더 96바이트: 매직 `NULLIMEJ`, 버전 u32, 미등록 품사 id u16, 예약 u16, 그 뒤 10개 구역의 (오프셋 u32, 길이 u32). 구역은 8바이트 정렬이다.
 - `license`: UTF-8 고지 텍스트.
 - `charmap`: 자주 쓰는 읽기 글자 최대 254개의 코드 포인트(u32, 정렬). 트라이 키에서 이 글자는 1바이트(1부터 시작하는 순번)이고, 나머지 글자는 `0xFF` + UTF-8 바이트다.
 - `trie`: yada 더블 배열. 키는 인코딩한 읽기, 값은 그룹 번호다.
@@ -192,6 +192,7 @@ cargo run --release -p nullime-dict -- bench --asset nullime-ja.dict
 - `surfaces`: (길이 u8, UTF-8 바이트)의 연속. 같은 표기는 한 번만 싣는다.
 - `connection`: n u32, 행 기본값 n×i16, 행별 예외 시작 n×u32, 비트맵 n×⌈n/64⌉×u64, 블록마다 행 안에서 그 블록 앞의 예외 수 n×⌈n/64⌉×u16, 예외 비용 i16. 행(rid)마다 가장 흔한 값을 기본값으로 두고 다른 칸만 예외로 싣는다.
 - `hanja`: libhangul `hanja.txt`(D27). u32 개수, 개수 × u32 오프셋(구역 안), 그 뒤 레코드 (읽기 길이 u8, 읽기 UTF-8, 한자 수 u8, 한자 수 × (길이 u8, UTF-8)). 읽기는 완성형 한글만이고 바이트순으로 정렬해 이진 탐색한다. 파일 순서가 순위이고 중복은 버린다. 읽기·한자·개수는 각각 255 이하다. 압축하지 않은 UTF-8로 약 6.5 MB다.
+- `hanja_ja`: 한자 키의 일본 표기(D29). 레이아웃은 `hanja`와 같다. `hanja`의 표기를 Mozc `src/data/single_kanji/variant_rule.txt`의 旧字体 구역으로 글자마다 신자체로 바꾸고, Mozc 사전에 단어로 있는 표기만 남긴다. Mozc 최소 비용순이고, 같은 읽기의 `hanja` 목록에 이미 있는 표기는 뺀다. 약 0.35 MB다.
 
 소유와 수명:
 
