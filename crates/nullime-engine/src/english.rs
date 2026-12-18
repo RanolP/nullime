@@ -53,6 +53,14 @@ pub const DEV_WORDS: &[&str] = &[
     "rest", "grpc", "wasm", "npm", "pr", "ci", "cd", "node", "deno", "tmux", "rustfmt", "monorepo", "mcp", "docs", "db", "txt", "sse", "tsdown", "goroutine", "goroutines", "lisp",
 ];
 
+/// English function words no Korean writer uses as a noun, so no particle
+/// follows them: `sodptj` is 내에서, not so|에서 (`do|가` for 애가, `to|에서`
+/// for 새에서 likewise). Words that name a keyword, a field or a switch in
+/// Korean writing (`if문`, `for문`, `on으로`, `from절`, `this가`) are left out.
+pub const FUNCTION_WORDS: &[&str] = &[
+    "so", "too", "to", "do", "does", "did", "the", "an", "than", "but", "of", "at", "by",
+];
+
 /// Shell commands and their usual arguments (lowercase). The letter trigram
 /// reads most of them as random keys, so their 두벌식 reading wins (`cmd` ->
 /// 층, `rm` -> 그, `dir` -> 약); after English text the scorer lifts them

@@ -495,6 +495,18 @@ gks pork	한 pork
 dkssud pork	안녕 pork
 dkssud lisp	안녕 lisp
 
+## function-word (an English function word takes no particle: so|에서 is 내에서)
+sodptj	내에서
+sodp	내에
+sodml	내의
+qjadnl sodptj	범위 내에서
+dodprp	애에게
+todptj	새에서
+how so	how so
+so far	so far
+ondmfh	on으로
+thisrk	this가
+fromwjf	from절
 ## rare-en-word-vs-ko (a rare listed name is no evidence of English: shem is 노드 on dubeolsik)
 # shem sat in en_words.txt as a Biblical name and beat 노드 by 3.6
 shem	노드

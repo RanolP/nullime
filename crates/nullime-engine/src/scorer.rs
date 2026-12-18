@@ -570,6 +570,13 @@ fn reads_as_ko_dict_word(run: &[Stroke], strokes: &[Stroke]) -> bool {
     lm::ko_dict(&crate::hangul::compose(&keys)).is_some()
 }
 
+/// `run` is an English function word typed in lowercase (`english::FUNCTION_WORDS`):
+/// no particle follows it, so `so|에서` takes no particle discount over 내에서.
+fn function_word(run: &[Stroke]) -> bool {
+    let word: String = run.iter().map(|s| if s.shift { s.ch.to_ascii_uppercase() } else { s.ch } as char).collect();
+    english::FUNCTION_WORDS.contains(&word.as_str())
+}
+
 /// A jamo run is one token only as a word of its own (the `(Ko, Ko)` arm of
 /// `mid_word_switch_penalty` for one after a syllable). Lone jamo right after
 /// it (ㄴㄴ|ㄷ for `sse`) take back its discount: the cut only dodged the
@@ -806,7 +813,10 @@ impl Scorer for BaselineScorer {
         if prev == Lang::En
             && next.lang == Lang::Ko
             && base < 0.0
-            && (!self.believable_english(run) || vowel_copula_after_consonant(run, next) || reads_as_ko_dict_word(run, strokes))
+            && (!self.believable_english(run)
+                || vowel_copula_after_consonant(run, next)
+                || reads_as_ko_dict_word(run, strokes)
+                || function_word(run))
         {
             MID_WORD_SWITCH
         } else if prev == Lang::En && next.lang == Lang::Ko && base > CONTEXT_SWITCH && acronym_run(run) && !strokes.first().is_some_and(|s| s.shift) {
@@ -829,7 +839,12 @@ impl Scorer for BaselineScorer {
         // where that charge starts: a shown 2-letter prefix is as often the
         // start of a Korean word (`ci|가` for 챠가, `ch|과는` for 초과는).
         let word: String = run.iter().map(|s| s.ch as char).collect();
-        if prev != Lang::En || next.lang == Lang::En || run.len() < EN_UNKNOWN_MIN_LETTERS || vowel_copula_after_consonant(run, next) {
+        if prev != Lang::En
+            || next.lang == Lang::En
+            || run.len() < EN_UNKNOWN_MIN_LETTERS
+            || vowel_copula_after_consonant(run, next)
+            || function_word(run)
+        {
             return self.mid_word_switch_after(prev, run, strokes, next);
         }
         let refund = if self.unknown_word(&word) { EN_UNKNOWN_WORD } else { 0.0 };
